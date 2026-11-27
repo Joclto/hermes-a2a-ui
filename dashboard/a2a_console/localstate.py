@@ -128,18 +128,31 @@ def _config() -> dict:
         return {}
 
 
-def inbound_port(adapter=None) -> Optional[int]:
+def inbound_port_with_source(adapter=None) -> tuple[Optional[int], Optional[str]]:
+    """``(port, source)`` resolved in the same order the built-in adapter binds its
+    listener (``plugins/platforms/a2a/adapter.py``: ``A2A_PORT`` env, then
+    ``platforms.a2a.extra.port`` from config, then the adapter default). ``source`` is
+    ``adapter`` / ``env`` / ``config`` / ``default`` so the UI can label where the port
+    came from; ``(None, None)`` when the platform is not enabled."""
     if adapter is not None and getattr(adapter, "port", None):
-        return int(adapter.port)
+        return int(adapter.port), "adapter"
+    if not platform_enabled(adapter):
+        return None, None
     raw = _scoped_secret("A2A_PORT").strip()
     if raw.isdigit():
-        return int(raw)
+        return int(raw), "env"
     extra = ((_config().get("platforms") or {}).get("a2a") or {}).get("extra") or {}
     port = extra.get("port") if isinstance(extra, dict) else None
-    try:
-        return int(port) if port else None
-    except (TypeError, ValueError):
-        return None
+    if port:
+        try:
+            return int(port), "config"
+        except (TypeError, ValueError):
+            pass  # a garbage port must not shadow the adapter default
+    return _INBOUND_PORT_DEFAULT, "default"
+
+
+def inbound_port(adapter=None) -> Optional[int]:
+    return inbound_port_with_source(adapter)[0]
 
 
 def platform_enabled(adapter=None) -> bool:
@@ -164,6 +177,8 @@ def status_payload(plugin_version: str) -> dict:
         "platform_plugin_available": bool(available),
         "plugin_version": plugin_version,
         "adapter_connected": adapter is not None,
+        "port": None,
+        "port_source": None,
     }
     if not available:
         return payload
@@ -179,11 +194,12 @@ def status_payload(plugin_version: str) -> dict:
         bind_scope = "widened" if not sec.is_loopback_bind() else "loopback"
     except Exception:
         bind_scope = "loopback" if sec.localhost_only() else "unknown"
-    port = inbound_port(adapter)
+    port, port_source = inbound_port_with_source(adapter)
     agent_name = getattr(adapter, "agent_name", "") if adapter else _scoped_secret("A2A_AGENT_NAME").strip()
     payload.update({
         "platform_enabled": platform_enabled(adapter),
         "port": port,
+        "port_source": port_source,
         "bind_scope": bind_scope,
         "card_name": agent_name or None,
         "token_configured": bool(sec.bearer_token or sec.peer_tokens or sec.unusable_peer_tokens),
