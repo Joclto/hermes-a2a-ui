@@ -1,0 +1,252 @@
+# a2a-console — Architecture
+
+`a2a-console` is a third-party Hermes plugin that adds a human-facing console for the
+built-in A2A platform plugin (`plugins/platforms/a2a/`). This document describes the
+Phase-1 deliverable: the repository skeleton, the Python backend mounted at
+`/api/plugins/a2a-console/`, its tests, and the design decisions behind them. The desktop
+frontend (`desktop/plugin.js`, language packs, zh README) arrives in Phase 2.
+
+## What it is
+
+The built-in A2A plugin gives the *agent* five outbound tools and an inbound adapter, but
+no human-facing surface. a2a-console gives the operator a backend API (and later a panel)
+to: inspect configured peers and their Agent Cards, start conversations with peers from a
+panel, watch the live inbound task store, and browse persisted conversations and the
+audit log.
+
+The backend is the plugin's only peer-facing entry point. Peer tokens are used inside the
+backend only and never appear in any response, log line, event, or exception text; the
+test suite asserts this for the serialized text of every endpoint.
+
+## Layout
+
+```
+a2a-console/
+  plugin.yaml               manifest (no tools/hooks/commands declared)
+  __init__.py               no-op register(ctx)
+  pyproject.toml            metadata; zero runtime deps (fastapi comes from Hermes); dev extra: pytest
+  dashboard/
+    manifest.json           {"name": "a2a-console", "api": "plugin_api.py"}
+    plugin_api.py           path-loads below, exports router
+    a2a_console/
+      __init__.py           lazy-import helpers + PluginUnavailable
+      state.py              exchange registry, traffic ring, event hub (all bounded, thread-safe)
+      safety.py             temporary-URL guard (SSRF), known-secret collection + masking
+      peers.py              peer listing/probing, card fetching, summaries, v1.0 findings
+      exchange.py           /call engine: blocking send + SSE streaming, cancel
+      localstate.py         /status, local card, live adapter tasks, conversations, audit tail
+      routes.py             the APIRouter
+  tests/                    pytest suite + stdlib fake peer (tests/fake_peer.py)
+  scripts/test.ps1          the test command, parameterized by env vars
+  docs/architecture.md      this file
+```
+
+`plugin_api.py` is loaded by the dashboard's `import_user_code` **by file path** (no
+package context), so the implementation lives in the sibling `a2a_console` package and
+`plugin_api.py` inserts its own directory on `sys.path` before importing the router.
+
+## Reuse, not re-implementation
+
+Everything peer-related goes through the built-in plugin's modules, imported lazily
+inside functions (`a2a_console/__init__.py:a2a_module`):| Concern | Reused from `plugins.platforms.a2a` |
+|---|---|
+| Peer/config resolution | `tools._configured_peers`, `tools._resolve_peer` (no second config parser exists here) |
+| Auth headers | `tools._auth_header` |
+| Card fetch (v1.0 path + v0.2 alias) | `tools._fetch_card` |
+| JSONRPC interface selection / RPC URL | `tools._select_jsonrpc_interface`, `tools._rpc_url` |
+| Outbound HTTP | `tools._http_post_json` (blocking path); SSE stream implemented here over stdlib urllib with the same timeout conventions |
+| Reply/artifact extraction | `tools._reply_text_from_result`, `protocol.extract_text`, `protocol.unwrap_send_message_response` |
+| Outbound redaction | `security.redact_outbound` |
+| Audit | `security.audit` |
+| Conversation persistence | `protocol.persist_message`, `protocol.load_conversation`, `protocol.list_conversations` |
+| Metrics | `protocol.metrics` (shared singleton, both directions) |
+| Task ids / context ids / wire shapes | `protocol.new_task_id`, `protocol.new_context_id`, `protocol.text_message`, `PROTOCOL_VERSION` |
+| SSRF policy | `tools.url_safety.is_safe_url` (via `safety.guard_temporary_url`) |
+| Loopback classification | `agent.proxy_bypass.is_loopback_host` |
+| Live inbound task store | the running `A2AAdapter` instance (`gateway.run._gateway_runner_ref` → `runner._authorization_adapter(Platform("a2a"), profile)`, failing closed on any unresolvable profile) |
+
+If any import fails (`ImportError`/`AttributeError`, e.g. the platform plugin is absent
+or a function moved), the affected endpoint answers `{"available": false, "reason": ...}`
+instead of a 500. `GET /status` reports `platform_plugin_available` accordingly.
+
+## REST interface
+
+Paths are relative to `/api/plugins/a2a-console/` (mounted by the dashboard's plugin API
+loader, behind the dashboard's normal auth gate). All handlers that touch the network are
+plain `def` (FastAPI worker-threadpool; the event loop never blocks). Malformed input
+gets FastAPI's 422; policy violations get 400 with a reason; unknown resources get 404.
+A missing built-in plugin gets **200** with `available: false` — never a 500.
+
+| Method & path | Purpose / notes |
+|---|---|
+| `GET /status` | Inbound state: `platform_enabled`, `port`, `bind_scope` (`loopback`/`widened`), `card_name`, `token_configured` + `peer_token_count` + `shared_token_configured` (**booleans/counts only**), `trusted_peer_count`, `allow_all`, `task_store` stats (active/terminal/max kept), `metrics` snapshot, `platform_plugin_available`, `plugin_version`, `adapter_connected` |
+| `GET /peers?probe=0\|1` | Configured peers from `a2a_agents`: `name`, `url`, `auth_type`, `auth_configured` (bool), `timeout`, `capabilities`. `probe=1` fetches each card serially with the peer's own credentials; adds `reachable`, `latency_ms`, `protocol`, `agent_name`, `findings`, or `error {kind, message}`. Total budget 15 s (`A2A_CONSOLE_PROBE_BUDGET` env); exhausted peers get `kind: budget_exhausted` |
+| `GET /peers/{name}/card` | Peer card verbatim + human-readable `summary` + `findings` |
+| `POST /discover` | body `{url}`: card + summary + findings for any policy-allowed URL. Sends **no credentials**, writes no config. URL policy: http(s) only; loopback always allowed; otherwise the shared SSRF check (`tools.url_safety.is_safe_url`, honors `security.allow_private_urls`) must pass or the endpoint returns 400 |
+| `GET /card` | Our own inbound card, fetched over `http://127.0.0.1:<port>/.well-known/agent-card.json`; reports honestly (`available: false`, `platform_enabled: false`) when the platform is off |
+| `POST /call` | body `{peer, message, context_id?}`. `peer` is a configured name or an http(s) URL (URL form is SSRF-guarded, no credentials). Returns immediately `{exchange_id, context_id, task_id}`; the call proceeds on a worker thread |
+| `GET /exchanges/{id}` | Progress: `state` (`queued`/`working`/`completed`/`failed`/`input-required`/`canceled`), `reply`, `artifacts`, `error`, `progress` (streaming events), `duration_ms`, `remote_task_id` |
+| `POST /exchanges/{id}/cancel` | Cancels: attempts the peer's `CancelTask` **only when** the exchange knows a JSONRPC interface from the peer's card *and* the remote task id (the console's reading of "the card declares support" — v1.0 cards carry no cancel capability flag). Regardless of the peer's answer the local terminal state becomes `canceled`; a late reply cannot overwrite it |
+| `POST /rpc` | body `{peer\|url, method, params, timeout?}`: raw JSON-RPC console. Configured peers get their auth header injected; `url` targets get none. Only whitelisted A2A JSON-RPC methods are allowed (SendMessage/message/send, GetTask, ListTasks, CancelTask, push-config CRUD); streaming methods are refused with a pointer to `/call`. Request+response land in the traffic ring (masked). Peer HTTP statuses are returned as structured `ok: false` + `http_status` payloads — never as 401/429 responses (the dashboard auth layer owns those codes on this mount) |
+| `GET /traffic?limit=` | Panel-initiated traffic ring (default cap 200, `A2A_CONSOLE_TRAFFIC_LIMIT`): `ts`, `target`, `method`, `http_status`, `latency_ms`, `request`, `response`, `findings` |
+| `DELETE /traffic` | Clears the ring |
+| `GET /conversations` | Persisted conversations: `context_id`, `message_count`, `first_ts`/`last_ts`, `direction` (from the audit record matching the first message's task id; null when unknown), `peer` (same inference; null when unknown), `origin` (`"panel"` when the first user entry carries the console marker, else null) |
+| `GET /conversations/{context_id}?limit=` | One conversation, chronological, default last 200 |
+| `GET /tasks?peer=` | Without `peer`: the **live adapter's** task store (rendered via `protocol.TaskStore.to_task`); no instance resolvable → `{"available": false, "reason": ...}`, never fabricated. With `peer`: the peer's `ListTasks` when its card advertises a JSONRPC interface |
+| `GET /tasks/{task_id}` | One task from the live store (404 when unknown) |
+| `POST /tasks/{task_id}/cancel` | Cancels an inbound task in the live store (mirrors the adapter's own cancel: complete → reset turns → resolve waiter) |
+| `GET /audit?limit=&direction=&peer=` | Tail of `a2a_audit.jsonl` (default 200, max 1000), corrupt lines skipped, exact-match filters on `direction`/`peer` |
+| `WS /events` (optional) | Pushes `task.update` / `traffic.new` frames + a `hello` frame. Primary channel is `hermes_cli.plugin_events.broadcast_plugin_event('a2a-console', ...)`; this socket is the dashboard-side accelerator. REST polling is always the fallback |
+
+## Message-send semantics (parity with the built-in tools)
+
+`POST /call` mirrors `tools._send_task` step for step: fetch card (best-effort, to pick
+the RPC URL) → pick JSONRPC interface (card `supportedInterfaces` → card `url` → base) →
+`security.redact_outbound(message)` → `security.audit("outbound", peer, rpc_id, summary)`
+→ `protocol.persist_message(ctx, "user", ...)` → `protocol.metrics.outbound_total += 1`
+→ send. On the reply: persist the agent message into the peer's returned `contextId`,
+count `inbound_total`. Streaming peers (card `capabilities.streaming`) use
+`SendStreamingMessage` over SSE (v1.0 PascalCase, same convention as the built-in
+`SendMessage`); every `statusUpdate`/`artifactUpdate` becomes a progress event on the
+hub; stream closure decides the terminal state. Non-streaming peers get a blocking
+`SendMessage`. Both paths reuse the same `security.*` / `protocol.*` primitives.
+
+### Marking panel-initiated records (no built-in signature changed)
+
+Two compatibility-safe markers distinguish console-initiated records; neither changes a
+built-in function signature:
+
+1. **Audit**: console-written audit records prefix the summary with `"[a2a-console] "`
+   (the `security.audit(direction, peer, task_id, summary)` signature is unchanged; the
+   marker is data, visible to any audit reader, filterable by string prefix).
+2. **Conversations**: the persisted user entry carries
+   `input_id="a2a-console:<exchange_id>"` — the existing free-form `input_id` field of
+   `protocol.persist_message`. The inbound adapter only ever writes
+   `"a2a-msg:<hash>"` input ids, and `logged_input` matches them exactly, so a panel
+   marker can never collide with adapter retry logic. `GET /conversations` reads this
+   prefix into `origin: "panel"`.
+
+## Token boundary (top priority)
+
+- Peer credentials are read through the built-in readers only (`tools._auth_header`,
+  `A2ASecurityContext`); they live in memory inside `ExchangeRecord` internals
+  (`_headers`) that `ExchangeRecord.view()` never serializes.
+- Status/peer endpoints expose booleans and counts (`token_configured`,
+  `auth_configured`, `peer_token_count`, `shared_token_configured`) — never values.
+- `safety.known_secrets()` collects the values that must never leak: configured peer
+  auth tokens plus the inbound `A2A_BEARER_TOKEN` / `A2A_PEER_TOKENS` values.
+  `safety.mask_json` recursively scrubs every string field of the `/rpc` and `/traffic`
+  payloads, exchange replies/artifacts/errors/progress, and (defense in depth) the
+  served `/audit` records and `/conversations` messages, with `[redacted]`.
+- Text typed into the panel is additionally masked against known secret values *after*
+  `security.redact_outbound`, before it reaches the peer, the audit file, or the
+  conversation log — so a credential pasted into the panel cannot end up in any log
+  either.
+- No handler logs request headers; exception messages rendered to clients carry only
+  status codes, error kinds, or exception class names.
+- `tests/test_token_leak.py` asserts, for every endpoint's serialized response text
+  (including 404 bodies and WebSocket frames), zero hits for four test token literals —
+  including the case where the operator deliberately sends a credential as the message.
+
+On-disk artifacts written by the *built-in* functions keep built-in semantics (the
+conversation log and audit file are the agent's own records); the console additionally
+masks what it *writes through those functions* (see the previous bullet) and what it
+*serves back*.
+
+## Temporary-URL safety
+
+User-entered URLs (`/discover`; `/rpc` and `/call` with a `url`) are validated by
+`safety.guard_temporary_url`: http(s) schemes only; literal loopback hosts are always
+allowed; anything else must pass the shared Hermes SSRF guard
+(`tools.url_safety.is_safe_url`, which resolves every address and honors
+`security.allow_private_urls` while never lifting the cloud-metadata block). Failures
+return 400 with the reason. Configured peers (by name) get no extra restrictions — the
+same behavior as the built-in tools.
+
+## Bounded memory
+
+- Traffic ring: 200 records by default (`A2A_CONSOLE_TRAFFIC_LIMIT`), oldest evicted.
+- Exchange registry: terminal exchanges capped at 200 (`A2A_CONSOLE_EXCHANGE_LIMIT`);
+  in-flight exchanges are never evicted. Streaming progress per exchange: 100 events.
+- The task-store listing pages at 100 records with a 20-page cap when summing stats.
+- Probe budget: 15 s total across all peers, serial execution.
+
+## Untrusted content
+
+Card bodies, peer replies, artifacts, peer JSON-RPC errors, and audit rows are placed
+verbatim into JSON fields — never rendered, HTML-spliced, or reinterpreted. The one
+transformation applied to peer-derived strings is the secret mask described above
+(plus a 2000-char clamp on streaming progress text).
+
+## Degradation
+
+All imports of the built-in plugin are lazy and centralized. `ImportError`/missing
+attribute → `PluginUnavailable`, rendered per endpoint as `{"available": false,
+"reason": "<token-free detail>"}`. `GET /status` additionally reports
+`platform_plugin_available: false`. The `/audit` and conversation-file readers depend
+only on `hermes_constants` and keep working without the platform plugin.
+
+## Events
+
+`state.EventHub.publish(event, payload)` fans out to (1)
+`broadcast_plugin_event('a2a-console', event, payload)` — the sanctioned desktop channel,
+a no-op where no client is attached — and (2) the plugin's `/events` WebSocket
+subscribers (bounded queues; a slow client drops live frames). Payloads contain ids,
+states, and targets only — never peer text, never credentials. `task.update` fires on
+exchange state changes and streaming progress; `traffic.new` on each `/rpc` record.
+
+## Testing
+
+`scripts/test.ps1` runs the suite against a real Hermes checkout (the official
+contribution workflow): `PYTHONPATH=<hermes-agent checkout>;<repo>/.test-deps`, the
+Hermes venv interpreter (has fastapi/pydantic/httpx), pytest installed into the
+repo-local `.test-deps/` (gitignored). Both paths come from environment variables
+(`HERMES_AGENT_REPO`, `HERMES_VENV_PYTHON`) so no machine-specific path is committed.
+
+The suite uses `fastapi.testclient` against the router included into a real `FastAPI`
+app — the same shape as the dashboard mount. Isolation:
+
+- `HERMES_HOME` (the env var `hermes_constants.get_hermes_home()` actually reads) is set
+  to the per-test `tmp_path` by an autouse fixture before any Hermes module is imported;
+  the fixture also strips every `A2A_*` environment variable so an operator's real A2A
+  settings cannot leak into a test, and a teardown assertion double-checks the resolved
+  home stayed inside the temporary directory.
+- Peers and tokens are injected by monkeypatching the built-in readers
+  (`tools._load_config`, `security._startup_env`) — no real `config.yaml` involved.
+- The only network is an in-process fake A2A peer (`tests/fake_peer.py`, stdlib
+  `http.server` on 127.0.0.1) with configurable auth, 401/429, delays (per-request and
+  per-frame), bad JSON, malformed cards, SSE streaming, and cancel behavior.
+- `tui_gateway.server` is replaced by a recording stub and `gateway.run` by a
+  "no runner" stub: in a bare test process, importing either pulls Hermes' module-level
+  launch machinery (`hermes_bootstrap`), which prepares a fresh data root's runtime and
+  spawns subprocesses. Production behavior is unchanged; tests capture the broadcast
+  frames and observe the honest "no gateway runner in this process" degradation path.
+
+## Known limitations / Phase-2 outlook
+
+- The console is read-mostly by design; it writes only through the built-in functions
+  (`persist_message`, `audit`, metrics).
+- `/events` WebSocket auth in production is the dashboard's plugin-route gate on
+  `/api/plugins/<name>/`; the desktop half (Phase 2) consumes `broadcast_plugin_event`
+  events first and this socket second.
+- Task-store statistics page through the store rather than reaching into its internals.
+- No i18n yet: the backend strings are English; the multilingual vocabulary ships with
+  the Phase-2 desktop half.
+
+## Catalog admission notes
+
+`hermes plugins validate` passes (`ok: true`) with two informational warnings:
+
+- *security scan caution*: the flagged binaries (`pytest.exe`, …) live in the
+  repo-local, gitignored `.test-deps/` test-dependency directory — they are not part of
+  the committed tree. The `dump_all_env` / `system_passwd_access` pattern names are
+  likewise flagged from files under `.test-deps/`, not from this plugin's code.
+- *private core imports* (catalog rule 9): `gateway.run._gateway_runner_ref`,
+  `hermes_cli.profiles.get_active_profile_name`, and `agent.proxy_bypass.is_loopback_host`
+  are used deliberately — resolving the running A2A adapter instance requires the same
+  fail-closed lookup the core's own `platform_actions` uses, and the loopback
+  classification must match the A2A bind-safety semantics exactly. All three are wrapped
+  so any failure degrades to `available: false`. If a future core release moves them,
+  the console degrades instead of breaking; the proper fix then is the catalog seam
+  (an official accessor), not a local re-implementation.
+
