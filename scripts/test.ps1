@@ -1,5 +1,7 @@
 # Runs the a2a-console test suite against a Hermes checkout (the official contribution
-# workflow: tests import the real core code via PYTHONPATH).
+# workflow: tests import the real core code via PYTHONPATH):
+#   1. the Python backend suite (pytest, includes the desktop-plugin tests), and
+#   2. the desktop/plugin.js registration + render smoke harness (Node vm, stub SDK).
 #
 # Required environment (no machine-specific paths are hard-coded in this repo):
 #   HERMES_AGENT_REPO   path to a hermes-agent checkout (becomes PYTHONPATH)
@@ -34,4 +36,15 @@ $env:PYTHONDONTWRITEBYTECODE = "1"
 
 Set-Location $RepoRoot
 & $VenvPython -m pytest -q @args
-exit $LASTEXITCODE
+$PytestExit = $LASTEXITCODE
+if ($PytestExit -ne 0) { exit $PytestExit }
+
+# Desktop half: registration + render smoke over desktop/plugin.js (Node vm, stub SDK).
+# The pytest suite runs the same harness; this direct run keeps it runnable standalone.
+$DesktopPlugin = Join-Path $RepoRoot "desktop\plugin.js"
+$SmokeHarness = Join-Path $RepoRoot "tests\desktop_plugin_smoke.mjs"
+if ((Test-Path $DesktopPlugin) -and (Test-Path $SmokeHarness)) {
+    & node --experimental-vm-modules $SmokeHarness $DesktopPlugin
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+exit 0

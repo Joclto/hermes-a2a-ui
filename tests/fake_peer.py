@@ -97,8 +97,6 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         peer = self.peer
-        if peer.redirect_to:
-            return self._send_redirect(peer.post_redirect_status, peer.redirect_to)
         if not self._authorized():
             return self._send_json(401, {"error": "unauthorized"})
         length = int(self.headers.get("Content-Length", 0) or 0)
@@ -108,6 +106,10 @@ class _Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             request = {}
         peer.requests.append({"path": self.path, "headers": dict(self.headers.items()), "body": request})
+        if peer.redirect_to:
+            # Redirect only after draining the request body: answering before the
+            # client's bytes are read can RST the connection mid-response.
+            return self._send_redirect(peer.post_redirect_status, peer.redirect_to)
         if peer.rpc_status is not None:
             return self._send_json(peer.rpc_status, {"error": "raw status"})
         if peer.delay:
