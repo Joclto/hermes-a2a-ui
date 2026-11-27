@@ -6,9 +6,9 @@ their Agent Cards, call peers from a dashboard panel with the same redaction, au
 persistence semantics as the agent's own `a2a_call`, watch your inbound task store, and
 browse persisted conversations and the audit log.
 
-Phase 1 of this repository ships the **backend API** (mounted at
-`/api/plugins/a2a-console/` inside the gateway), its test suite, and the architecture
-documentation. The desktop frontend (panel UI, language packs) arrives in Phase 2.
+This repository ships the **backend API** (mounted at `/api/plugins/a2a-console/` inside
+the gateway), the **desktop page** (`desktop/plugin.js`, a native Hermes Desktop page at
+`/a2a`), their test suites, and the architecture documentation.
 
 ## Features
 
@@ -28,6 +28,8 @@ documentation. The desktop frontend (panel UI, language packs) arrives in Phase 
 - **Events** — `task.update` / `traffic.new` frames via
   `broadcast_plugin_event` plus an optional `/events` WebSocket; REST polling is always
   a working fallback.
+- **Desktop page** — a native Hermes Desktop page (sidebar row, command palette entry,
+  English/Chinese interface) over all of the above; see the next section.
 
 ## Install & enable
 
@@ -50,19 +52,55 @@ features; without it, affected endpoints degrade to `{"available": false}` inste
 erroring. There are **no Python dependencies to install** — the backend uses FastAPI
 (provided by Hermes) and the standard library.
 
+The desktop half (`desktop/plugin.js`) is part of the same package: when the package
+sits in your plugins root, the desktop app picks it up through the usual unified-package
+pipeline (Capabilities → Plugins lists it; enable it there).
+
+## Desktop page
+
+Open **A2A** in the sidebar (or run "Open A2A Console" from the command palette) to get
+`/a2a`: a compact local-status strip (inbound platform, port, bind scope, token,
+task store, metrics) with a guidance banner when the backend is not mounted, then six
+tabs:
+
+1. **Overview** — one card per configured peer (connectivity, latency, protocol version,
+   card name, token state, capability tags) with a re-probe button; selecting a peer
+   drives the other tabs. Includes the local inbound detail (task-store stats, metrics).
+2. **Conversations** — the persisted conversation list next to the message thread and
+   composer (Enter sends, Shift+Enter breaks), with live progress, cancel, explicit
+   input-required prompts, and a clear warning before continuing an inbound-started
+   conversation.
+3. **Tasks** — the local inbound task table (state, created time, reply summary) with
+   raw JSON and cancel; switches to the peer's own task list when its card supports it.
+4. **Agent card** — a human-readable summary of the selected peer's card, its v1.0
+   conformance findings, copyable raw JSON, and a discover-by-URL dialog (fetch only,
+   nothing saved).
+5. **Traffic** — every panel-initiated request with its request/response JSON, a clear
+   button, and a raw JSON-RPC form limited to the backend's method whitelist.
+6. **Audit** — the audit log tail with direction/peer filters and refresh.
+
 ## Security notes
 
 - **Token boundary.** Peer tokens live inside the backend only. Status and peer
   endpoints expose booleans/counts (`token_configured`, `auth_configured`, …), never
   values. Known credential values are scrubbed (`[redacted]`) from RPC/traffic records,
-  served audit rows and conversations, exchange replies, and from text typed into the
-  panel before it is sent, audited, or persisted. The test suite greps every endpoint's
-  serialized response for test-token literals and asserts zero hits.
+  served audit rows and conversations, exchange replies, artifacts, progress and error
+  texts, and from text typed into the panel before it is sent, audited, or persisted —
+  the masked shape is the same on the API, the events, and every file written under
+  your Hermes home. The test suite greps every endpoint's serialized response and
+  every file written during the acceptance-probe run (a fake peer echoing its received
+  Authorization header) for token literals and asserts zero hits.
 - **Ad-hoc URL policy.** URLs you type (`/discover`, `/rpc`, `/call` with a URL) must be
   http(s); loopback targets are always allowed; anything else must pass Hermes' shared
   SSRF guard (`tools.url_safety.is_safe_url`, honoring `security.allow_private_urls`).
-  Configured peers (by name) are not additionally restricted — same as the built-in
-  tools.
+  Requests to such temporary addresses **never follow redirects**: a 3xx answer comes
+  back as a structured result (status + Location host) and no second request is issued,
+  so a pass-the-check URL cannot bounce traffic into an intranet address. Configured
+  peers (by name) keep the built-in tools' behavior.
+- **Desktop page.** The page talks only to the plugin's own backend namespace via the
+  SDK (`ctx.rest`) — it never addresses a peer directly, never spells the mount path,
+  and renders all peer-supplied text verbatim as text (no HTML splicing, no automatic
+  link opening).
 - **Dashboard auth.** Plugin API routes sit behind the dashboard's normal auth gate;
   do not expose the dashboard on a public interface.
 - **Bounded memory.** Traffic ring (200 entries) and terminal-exchange registry (200)
@@ -107,11 +145,16 @@ $env:HERMES_VENV_PYTHON = "<path to the Hermes venv python.exe>"
 powershell -ExecutionPolicy Bypass -File scripts\test.ps1
 ```
 
-The script installs pytest into `.test-deps/` (repo-local, gitignored) and runs:
+The script installs pytest into `.test-deps/` (repo-local, gitignored), runs the Python
+suite (which includes the desktop-plugin tests), and then re-runs the desktop
+registration/render smoke harness directly:
 
 ```
 PYTHONPATH=<HERMES_AGENT_REPO>;<repo>/.test-deps  <venv python> -m pytest -q
+node --experimental-vm-modules tests\desktop_plugin_smoke.mjs desktop\plugin.js
 ```
+
+Node must be on your PATH for the desktop-half tests.
 
 Equivalent manual command:
 
@@ -147,7 +190,10 @@ What you should know before installing (catalog rule 13):
   suite greps every serialized response for token literals and asserts zero hits.
 - **Background work.** Each panel-initiated call runs on a short-lived worker thread
   until the peer answers or the configured timeout fires; there are no long-running
-  background processes, no shell commands, and no auto-approval of anything.
+  background processes, no shell commands, and no auto-approval of anything. The
+  desktop page refreshes the overview/status strip every 30 s while it is open, polls
+  an unfinished exchange once per second as a fallback for the push event, and does
+  nothing in the background otherwise.
 - **Dependency.** Peer-facing features reuse the bundled A2A platform plugin; without
   it the console degrades to explicit `{"available": false}` responses rather than
   guessing.

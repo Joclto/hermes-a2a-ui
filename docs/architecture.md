@@ -2,9 +2,9 @@
 
 `a2a-console` is a third-party Hermes plugin that adds a human-facing console for the
 built-in A2A platform plugin (`plugins/platforms/a2a/`). This document describes the
-Phase-1 deliverable: the repository skeleton, the Python backend mounted at
-`/api/plugins/a2a-console/`, its tests, and the design decisions behind them. The desktop
-frontend (`desktop/plugin.js`, language packs, zh README) arrives in Phase 2.
+deliverable as of Phase 2: the repository skeleton, the Python backend mounted at
+`/api/plugins/a2a-console/`, the desktop half (`desktop/plugin.js` — a native Hermes
+Desktop page at `/a2a`), their test suites, and the design decisions behind them.
 
 ## What it is
 
@@ -25,6 +25,8 @@ a2a-console/
   plugin.yaml               manifest (no tools/hooks/commands declared)
   __init__.py               no-op register(ctx)
   pyproject.toml            metadata; zero runtime deps (fastapi comes from Hermes); dev extra: pytest
+  desktop/
+    plugin.js               the desktop half: /a2a page, sidebar row, palette entry, en/zh bundles
   dashboard/
     manifest.json           {"name": "a2a-console", "api": "plugin_api.py"}
     plugin_api.py           path-loads below, exports router
@@ -37,8 +39,8 @@ a2a-console/
       exchange.py           /call engine: blocking send + SSE streaming, cancel
       localstate.py         /status, local card, live adapter tasks, conversations, audit tail
       routes.py             the APIRouter
-  tests/                    pytest suite + stdlib fake peer (tests/fake_peer.py)
-  scripts/test.ps1          the test command, parameterized by env vars
+  tests/                    pytest suite + stdlib fake peer + desktop smoke harness
+  scripts/test.ps1          the test commands, parameterized by env vars
   docs/architecture.md      this file
 ```
 
@@ -53,9 +55,9 @@ inside functions (`a2a_console/__init__.py:a2a_module`):| Concern | Reused from 
 |---|---|
 | Peer/config resolution | `tools._configured_peers`, `tools._resolve_peer` (no second config parser exists here) |
 | Auth headers | `tools._auth_header` |
-| Card fetch (v1.0 path + v0.2 alias) | `tools._fetch_card` |
+| Card fetch (v1.0 path + v0.2 alias) | `tools._fetch_card` (configured peers); `peerhttp.fetch_card`, a no-redirect local twin of the same paths, for temporary addresses |
 | JSONRPC interface selection / RPC URL | `tools._select_jsonrpc_interface`, `tools._rpc_url` |
-| Outbound HTTP | `tools._http_post_json` (blocking path); SSE stream implemented here over stdlib urllib with the same timeout conventions |
+| Outbound HTTP | `tools._http_post_json` (blocking path, configured peers); `peerhttp.post_json` for temporary addresses (redirects refused); SSE stream implemented here over stdlib urllib with the same timeout conventions |
 | Reply/artifact extraction | `tools._reply_text_from_result`, `protocol.extract_text`, `protocol.unwrap_send_message_response` |
 | Outbound redaction | `security.redact_outbound` |
 | Audit | `security.audit` |
@@ -217,6 +219,72 @@ subscribers (bounded queues; a slow client drops live frames). Payloads contain 
 states, and targets only — never peer text, never credentials. `task.update` fires on
 exchange state changes and streaming progress; `traffic.new` on each `/rpc` record.
 
+## The desktop half (`desktop/plugin.js`)
+
+A single disk-plugin ESM file (loaded uncompiled by the Hermes desktop app, so the UI is
+built with `jsx()`/`jsxs()` calls, not JSX syntax). Imports resolve to exactly
+`@hermes/plugin-sdk`, `react`, and `react/jsx-runtime`; styling uses the app's UI kit
+and theme variables only (no hardcoded colors, so light and dark themes both work).
+
+**Surfaces.** Default export: `{ id: 'a2a-console', name: 'A2A Console', version }`.
+`register(ctx)` contributes:
+
+- the full page at `/a2a` (`ROUTES_AREA`),
+- the sidebar row (`SIDEBAR_NAV_AREA`, codicon `comment-discussion`, label `A2A` in both
+  locales) — sidebar labels are static strings captured at registration, so the nav row
+  and the palette entry re-register inside `ctx.i18n.onLocaleChange` and follow a locale
+  switch,
+- the command palette entry `a2a-console.open` ("Open A2A Console" / "打开 A2A 控制台"),
+- two event subscriptions (below).
+
+Strings live in one `en`/`zh` bundle (`ctx.i18n.register` + `usePluginI18n`); the key
+sets are asserted equal by the test suite, and every `t('…')` literal in the source must
+exist in the bundle.
+
+**Page structure.** A title, a local-status strip (inbound platform, port, bind scope,
+token configured, task-store counts, shared metrics — booleans/counts only), then six
+tabs. When the backend is not mounted (plugin not in `plugins.enabled`, gateway not
+restarted, or a 404 from `ctx.rest`), the strip is replaced by a guidance banner naming
+the two remediation steps with a Retry button.
+
+| Tab | Contents |
+|---|---|
+| Overview | one card per configured peer (status dot, latency, protocol version, card name, token state, capability tags, findings) + re-probe; selecting a peer drives the other tabs; local inbound detail (adapter state, task-store stats, metrics, console counters); empty state explains `a2a_agents` |
+| Conversations | persisted conversation list (context id, peer, message count, last time, origin badge panel/agent/inbound) beside the thread and composer; Enter sends (IME-safe via `isSubmitEnter`), Shift+Enter breaks; a running exchange shows live progress with cancel; `input-required` prompts to continue; starting a new conversation clears the selection; continuing an inbound-originated conversation shows a warning first |
+| Tasks | the local inbound task table (id, state, created, reply summary) with raw JSON and cancel; a toggle to the selected peer's `ListTasks` appears only when its card advertises a JSONRPC interface; an unreachable adapter honestly shows `available: false` with its reason |
+| Agent card | the selected peer's card summary (name, description, address, protocol version and interfaces, capabilities, auth requirement, skills), the v1.0 findings list, copyable raw JSON, and a discover-by-URL dialog (fetch + findings, nothing saved) |
+| Traffic | panel-initiated records (time, target, method, HTTP status, latency) with expandable, copyable request/response JSON, a clear button, and the raw-request form (configured peer or manual URL target, method dropdown limited to the backend whitelist, params JSON) |
+| Audit | audit-log tail (time, direction, peer, task id, summary) with direction/peer filters and refresh |
+
+**Data flow.** All data goes through `ctx.rest('<relative path>')` against the plugin's
+own namespace — the page never addresses a peer directly, never spells the
+`/api/plugins/` mount, and contains no absolute URLs. Peer-supplied text (cards, replies,
+audit rows, progress) is rendered verbatim as text nodes — no HTML splicing, no
+automatic link opening. React Query (`useQuery`/`useMutation`) owns fetching:
+
+- Overview/status strip: one probe query and the status query refresh every 30 s while
+  the page is open; probe calls pass a 20 s `timeoutMs` (backend budget is 15 s).
+- Everything else fetches on tab entry and refreshes on user action (mutations
+  invalidate/refetch) or on events.
+- A running exchange is primarily driven by the push event; REST polling is the fallback
+  and runs **only** while the exchange is unfinished (`refetchInterval` 1 s, stops at a
+  terminal state). Actions (send, cancel, raw request, clear, discover) use
+  `useMutation`; failures surface through the app's notification mechanism
+  (`host.notifyError`) with token-free text (the backend masks before responding).
+- Peer data from the shared card query (Card tab + Tasks tab peer toggle) dedupes
+  through the same query key.
+
+**Events.** `register` subscribes with `ctx.onEvent` (retired with the plugin):
+
+- `plugin.a2a-console.task.update` → invalidate the exchange views and the conversation
+  list (the wire name of the backend's `broadcast_plugin_event('a2a-console', 'task.update', …)`),
+- `plugin.a2a-console.traffic.new` → invalidate the traffic list.
+
+**Layout.** The master/detail areas collapse to a single column on narrow windows
+(`host.state.viewport.narrow`); the peer grid is `auto-fill` responsive. Long text and
+JSON bodies collapse into `details` elements with copy buttons; timestamps render
+through the app's `fmtDateTime`.
+
 ## Testing
 
 `scripts/test.ps1` runs the suite against a real Hermes checkout (the official
@@ -243,17 +311,27 @@ app — the same shape as the dashboard mount. Isolation:
   launch machinery (`hermes_bootstrap`), which prepares a fresh data root's runtime and
   spawns subprocesses. Production behavior is unchanged; tests capture the broadcast
   frames and observe the honest "no gateway runner in this process" degradation path.
+- The desktop half is covered by `tests/test_desktop_plugin.py`:
+  static constraints on the source (the three allowed import specifiers, no dashboard
+  globals, no `/api/plugins/` or `http(s)://` literals, no hardcoded colors, no HTML
+  splicing, no JSX syntax), a Node `vm` registration + render smoke
+  (`tests/desktop_plugin_smoke.mjs` runs the uncompiled plugin against a stub SDK and
+  asserts the registrations, the locale-switch re-registration, the en/zh vocabulary
+  parity, the REST surface, and four rendered page states with untrusted text staying
+  text), and a version-consistency check. `scripts/test.ps1` runs pytest (which includes
+  these) and then re-runs the Node harness directly; Node must be on PATH.
 
-## Known limitations / Phase-2 outlook
+## Known limitations
 
 - The console is read-mostly by design; it writes only through the built-in functions
   (`persist_message`, `audit`, metrics).
 - `/events` WebSocket auth in production is the dashboard's plugin-route gate on
-  `/api/plugins/<name>/`; the desktop half (Phase 2) consumes `broadcast_plugin_event`
-  events first and this socket second.
+  `/api/plugins/<name>/`; the desktop half consumes `broadcast_plugin_event` events
+  first and this socket second (REST polling remains the fallback either way).
 - Task-store statistics page through the store rather than reaching into its internals.
-- No i18n yet: the backend strings are English; the multilingual vocabulary ships with
-  the Phase-2 desktop half.
+- The desktop render smoke runs the page against a stub SDK in Node's `vm` — it proves
+  the registration contract, the vocabulary, and the render logic, not the real
+  Electron paint; on-device verification in both themes is left to the operator.
 
 ## Catalog admission notes
 

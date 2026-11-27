@@ -1,0 +1,161 @@
+# a2a-console（A2A 控制台）
+
+一个 Hermes 插件，为内置 [A2A 平台](https://a2a-protocol.org)（agent-to-agent）提供一个
+面向人的控制台：查看已配置的对端及其名片，从面板向对端发起对话（脱敏、审计、落盘语义与
+智能体自己的 `a2a_call` 完全一致），监视本机入站任务库，浏览已持久化的对话与审计日志。
+
+本仓库交付：**后端 API**（挂在网关进程内的 `/api/plugins/a2a-console/`）、**桌面页**
+（`desktop/plugin.js`，Hermes 桌面应用的 `/a2a` 原生页面）、两套测试，以及架构文档。
+
+## 功能
+
+- **对端** — 列出配置的对端（`a2a_agents`），按有界预算串行探测名片，并用轻量的 A2A v1.0
+  规范检查读取任意名片。
+- **发现** — 向任何通过安全策略的 URL 取名片：**不带任何凭据**，也不写任何配置。
+- **呼叫** — 从面板向配置的对端（或手输 URL）发起对话。流式对端走 SSE 进度，其余走
+  阻塞 `message/send`。回复按智能体发起的呼叫一样做脱敏、审计、落盘；面板发起的记录带
+  标记，智能体的 `a2a_history` 仍能读到完整上下文。
+- **原始 RPC 控制台** — 向配置的对端（注入凭据）或允许的 URL（不带凭据）发送白名单内的
+  A2A JSON-RPC 方法，流量记录先遮蔽再留存。
+- **入站可见性** — 本机名片、平台状态（只出布尔值）、运行中 A2A 适配器的实时任务库、
+  任务取消、持久化对话、审计日志尾部。
+- **事件** — `task.update` / `traffic.new` 通过 `broadcast_plugin_event` 推送，另有可选的
+  `/events` WebSocket；REST 轮询始终可用作兜底。
+- **桌面页** — 覆盖以上全部的原生桌面页（侧栏行、命令面板项、中英界面），见下一节。
+
+## 安装与启用
+
+两步，与所有 Hermes 插件一致：
+
+1. 安装插件包（克隆或复制本仓库到你的插件根目录，或列入目录后从目录安装）：
+   ```
+   <你的插件根目录>/a2a-console/
+   ```
+2. 启用并重启网关：
+   ```
+   hermes plugins enable a2a-console
+   ```
+   只有当插件出现在 `config.yaml` 的 `plugins.enabled`（且不在 `plugins.disabled`）里时，
+   Python 后端才会被导入。
+
+对端相关功能依赖 Hermes 自带的 A2A 平台插件；缺失时相关接口降级为
+`{"available": false}`，不会报 500。**无需安装任何 Python 依赖** —— 后端只用 Hermes
+提供的 FastAPI 和标准库。
+
+桌面半边（`desktop/plugin.js`）属于同一个包：包放在插件根目录后，桌面应用按统一的
+包管道加载它（在「能力 → 插件」里列出并在那里启用）。
+
+## 桌面页
+
+在侧栏点 **A2A**（或命令面板运行「打开 A2A 控制台」）进入 `/a2a`：顶部是一条紧凑的
+本机状态条（入站平台、端口、绑定范围、令牌、任务库、指标），后端未挂载时换成两步指引
+横幅；下面是六个标签页：
+
+1. **概览** — 每个配置的对端一张卡片（连通状态、延迟、协议版本、名片名称、令牌状态、
+   能力标签），可一键重新探测；点卡片选中对端，联动其余标签页。含本机入站详情
+   （任务库统计、指标）。
+2. **对话** — 左侧持久化对话列表，右侧消息线程与输入框（Enter 发送，Shift+Enter 换行），
+   进行中状态实时显示、可取消，对端要求补充输入时明确提示；继续入站发起的对话前给出警示。
+3. **任务** — 本机入站任务表（状态、创建时间、回复摘要），可看原始 JSON、可取消；
+   对端名片支持时切换到对方的任务列表。
+4. **名片** — 选中对端名片的人类可读摘要、v1.0 规范校验结论、可复制的原始 JSON，
+   以及「按 URL 发现」弹窗（只取不存）。
+5. **流量** — 面板发起的每一条请求及其请求/响应 JSON，可清空；下方是限于后端方法
+   白名单的原始 JSON-RPC 表单。
+6. **审计** — 审计日志尾部，可按方向与对端过滤，可刷新。
+
+## 安全说明
+
+- **令牌边界。** 对端令牌只存在于后端内部。状态与对端接口只出布尔值/计数
+  （`token_configured`、`auth_configured`…），不出值。已知凭据值会以 `[redacted]` 从
+  RPC/流量记录、对外提供的审计行与对话、交换的回复、工件、进度与错误文本中清掉；
+  面板输入的文字在发送、审计、落盘之前同样先遮蔽 —— API、事件与写到你 Hermes 主目录下
+  每个文件里的口径一致。测试套件对每个接口的序列化响应、以及对验收探针（回显收到的
+  Authorization 头的假对端）运行期间写入的全部文件做令牌字面量零命中断言。
+- **临时地址策略。** 手输的 URL（`/discover`、`/rpc`、`/call` 的 URL 形式）必须是
+  http(s)；回环地址总是允许；其余必须通过 Hermes 共享的 SSRF 守卫
+  （`tools.url_safety.is_safe_url`，遵循 `security.allow_private_urls`）。对这类临时地址
+  的请求**一律不跟随重定向**：3xx 按结构化结果返回（状态码 + Location 主机名），不会对
+  新地址发第二个请求 —— 通过检查的地址无法把流量弹进内网。配置的对端保持与内置工具
+  一致的行为。
+- **桌面页。** 页面只通过 SDK 的 `ctx.rest` 访问插件自己的后端命名空间 —— 不直接访问任何
+  对端、不出现挂载前缀；对端内容一律按文本原样渲染（不做 HTML 拼接、不自动打开链接）。
+- **面板鉴权。** 插件 API 路由在面板正常鉴权闸门之后；不要把面板暴露在公网接口上。
+- **内存有界。** 流量环形区（200 条）与终态交换登记表（200 条）都有上限；探测串行执行，
+  总预算 15 秒。
+- **不可信内容。** 名片、回复、错误串原样放进 JSON 字段，不做渲染。
+
+完整接口表、内置插件的复用清单与设计决策（含面板发起记录的标记方式）见
+`docs/architecture.md`。
+
+## 接口
+
+完整接口表：[docs/architecture.md](docs/architecture.md)。摘要：
+
+| 方法与路径 | 用途 |
+|---|---|
+| `GET /status` | 入站平台状态（布尔值/计数、指标、任务库统计） |
+| `GET /peers?probe=0\|1` | 配置的对端；可选的有界名片探测 |
+| `GET /peers/{name}/card` | 对端名片 + 摘要 + v1.0 结论 |
+| `POST /discover` | `{url}` → 名片 + 摘要 + 结论（无凭据、不写配置） |
+| `GET /card` | 经回环取本机入站名片 |
+| `POST /call` | `{peer, message, context_id?}` → `{exchange_id, context_id, task_id}` |
+| `GET /exchanges/{id}` | 交换进度/状态 |
+| `POST /exchanges/{id}/cancel` | 取消（已知远端任务号时尝试对端 CancelTask；本地终态优先） |
+| `POST /rpc` | `{peer\|url, method, params}` 原始 JSON-RPC 控制台（白名单方法） |
+| `GET /traffic?limit=` / `DELETE /traffic` | 遮蔽后的流量环形区 / 清空 |
+| `GET /conversations`、`GET /conversations/{context_id}?limit=` | 持久化对话 |
+| `GET /tasks?peer=`、`GET /tasks/{task_id}`、`POST /tasks/{task_id}/cancel` | 实时入站任务库；对端 `ListTasks` |
+| `GET /audit?limit=&direction=&peer=` | 审计日志尾部（带过滤） |
+| `WS /events` | 可选推送通道（`task.update`、`traffic.new`） |
+
+## 开发与测试
+
+对着真实的 Hermes 检出跑测试（官方贡献工作流 —— 测试直接导入核心代码）。两个环境变量
+指向你机器上的路径；仓库里不提交任何机器特定路径：
+
+```powershell
+$env:HERMES_AGENT_REPO  = "<你的 hermes-agent 检出路径>"
+$env:HERMES_VENV_PYTHON = "<Hermes venv 的 python.exe 路径>"
+powershell -ExecutionPolicy Bypass -File scripts\test.ps1
+```
+
+脚本把 pytest 装进 `.test-deps/`（仓库本地、已忽略），先跑 Python 套件（含桌面插件
+测试），再直接重跑桌面的注册/渲染冒烟：
+
+```
+PYTHONPATH=<HERMES_AGENT_REPO>;<仓库>/.test-deps  <venv python> -m pytest -q
+node --experimental-vm-modules tests\desktop_plugin_smoke.mjs desktop\plugin.js
+```
+
+桌面半边的测试需要 PATH 里有 Node。
+
+- `HERMES_HOME` 在导入任何 Hermes 模块之前就指向每个测试独立的临时目录；测试绝不读写
+  真实的 `~/.hermes`（config、对话、审计）。
+- 唯一的网络流量是测试内 127.0.0.1 上的假 A2A 对端。
+- 清单校验：`hermes plugins validate <本仓库路径> --json`
+
+## Disclosure（目录规则 13）
+
+安装前你应该知道的事：
+
+- **网络调用。** 后端通过 HTTP(S) 访问 A2A 对端：`a2a_agents` 里配置的对端（带配置的
+  凭据）、你在控制台显式输入的 URL（`/discover`、`/rpc`、`/call` 的 URL 形式 —— 一律
+  不带凭据），以及为本机 `GET /card` 访问你自己的回环监听。不调用任何其它第三方服务，
+  不发送遥测。
+- **读取自身目录之外的内容。** 通过内置平台插件自带的读取器读取你的 Hermes `a2a_agents`
+  配置、入站 A2A 令牌配置（离开后端的只有布尔值/计数）、Hermes 主目录下的
+  `a2a_conversations/` 与 `a2a_audit.jsonl`。写入的只有内置函数会写的内容（对话条目、
+  审计行、指标）加上 `docs/architecture.md` 里记载的面板标记。
+- **凭据。** 对端令牌与入站 A2A 令牌只在内存中用于发起呼叫和从每个响应、日志、事件、
+  记录里遮蔽自身。绝不写入插件文件、绝不被任何接口返回、绝不落日志。测试套件对全部
+  序列化响应做令牌字面量零命中断言。
+- **后台行为。** 每次面板发起的呼叫在一条短命工作线程上运行到对端应答或配置的超时为止；
+  没有常驻后台进程、没有 shell 命令、没有任何自动批准。桌面页在打开期间每 30 秒刷新
+  概览/状态条，对未完成的交换每秒轮询一次作为推送事件的兜底；其余时间不在后台做任何事。
+- **依赖。** 对端功能复用 Hermes 自带的 A2A 平台插件；缺失时控制台显式降级为
+  `{"available": false}`，不做任何猜测。
+
+## 许可
+
+[MIT](LICENSE) © 2026 Joclto
