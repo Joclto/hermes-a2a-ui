@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "a2a-console"
+version = "0.1.0"
+description = "A2A Console — a Hermes plugin dashboard for the built-in A2A platform (peers, calls, tasks, conversations, audit)."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Joclto" }]
+keywords = ["hermes", "hermes-plugin", "a2a", "agent2agent", "console"]
+# Self-contained: zero runtime third-party dependencies. FastAPI, pydantic and
+# httpx are provided by the Hermes environment; everything else is stdlib.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.urls]
+Documentation = "https://example.com/a2a-console/docs"
+
+[tool.setuptools]
+# The Python package that matters at runtime is dashboard/a2a_console, which the
+# dashboard loads in place (no wheel build or pip install is required to run the
+# plugin). Keep this metadata-only.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
