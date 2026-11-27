@@ -68,6 +68,9 @@ def resolve_peer_ref(peer_ref: str) -> dict:
     if ref.startswith(("http://", "https://")):
         guard_temporary_url(ref)
         return {"url": ref, "auth": {}, "timeout": 120, "capabilities": [], "source": "url"}
+    if "://" in ref:
+        # Any other absolute scheme is a URL the policy forbids, not a peer name.
+        guard_temporary_url(ref)
     tools = a2a_module("tools")
     resolver = a2a_attr(tools, "_resolve_peer")
     peer = resolver(ref)

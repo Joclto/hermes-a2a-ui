@@ -99,6 +99,7 @@ class ExchangeRecord:
             "peer": self.peer,
             "context_id": self.context_id,
             "task_id": self.task_id,
+            "remote_task_id": self._remote_task_id,
             "message_length": self.message_length,
             "reply": self.reply,
             "artifacts": list(self.artifacts),

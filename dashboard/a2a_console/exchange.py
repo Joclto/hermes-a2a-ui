@@ -158,7 +158,13 @@ def _run_inner(rec, peer_ref: str, peer: dict, message: str) -> None:
 
     ctx = rec.context_id or protocol.new_context_id()
     rec.context_id = ctx
+    # Same semantic steps as tools._send_task: redact -> audit -> persist -> metrics.
+    # Additionally, any *known* credential value typed into the panel is masked before the
+    # text reaches the peer, the audit log, or the conversation file.
     safe_message = security.redact_outbound(message)
+    from . import safety as safety_mod
+
+    safe_message = safety_mod.mask_text(safe_message, safety_mod.known_secrets())
     rpc_id = rec.task_id or protocol.new_task_id()
     rec.task_id = rpc_id
     rpc_body: dict[str, Any] = {
@@ -168,7 +174,6 @@ def _run_inner(rec, peer_ref: str, peer: dict, message: str) -> None:
     if tenant:
         rpc_body["params"]["tenant"] = tenant
 
-    # Same semantic steps as tools._send_task: redact -> audit -> persist -> metrics.
     security.audit("outbound", label, rpc_id, AUDIT_MARKER + safe_message)
     protocol.persist_message(ctx, "user", safe_message, rpc_id, input_id=f"{INPUT_ID_PREFIX}{rec.exchange_id}")
     protocol.metrics.outbound_total += 1
@@ -195,6 +200,13 @@ def _blocking_send(rec, rpc_url, rpc_body, headers, timeout) -> tuple:
         raise _http_failure(exc) from exc
     except urllib.error.URLError as exc:
         raise ExchangeFailed(*_urlopen_error(exc), http_status=0) from exc
+    except (TimeoutError, socket.timeout) as exc:
+        raise ExchangeFailed("timeout", "peer request timed out", 0) from exc
+    except ValueError as exc:  # json.JSONDecodeError from tools._http_post_json
+        raise ExchangeFailed("bad_response", f"peer returned an unreadable response ({exc.__class__.__name__})",
+                             200) from exc
+    except OSError as exc:
+        raise ExchangeFailed("network", f"connection failed ({exc.__class__.__name__})", 0) from exc
     rec.http_status = 200
     if not isinstance(resp, dict):
         raise ExchangeFailed("bad_response", "peer returned a non-object JSON-RPC response", 200)
@@ -230,9 +242,10 @@ def _stream_send(rec, rpc_url, rpc_body, timeout) -> tuple:
     from . import state
 
     _tools, protocol, _security = _modules()
+    stream_body = dict(rpc_body, method=STREAM_RPC_METHOD)
     request = urllib.request.Request(
         rpc_url,
-        data=json.dumps(rpc_body).encode("utf-8"),
+        data=json.dumps(stream_body).encode("utf-8"),
         headers={"Content-Type": "application/json", "Accept": "text/event-stream",
                  "A2A-Version": protocol.PROTOCOL_VERSION, **rec._headers},
         method="POST",
@@ -265,6 +278,8 @@ def _stream_send(rec, rpc_url, rpc_body, timeout) -> tuple:
                 if not isinstance(result, dict):
                     continue
                 saw_any = True
+                if remote_id:  # visible to the cancel path while the stream is still open
+                    rec._remote_task_id = remote_id
                 if "statusUpdate" in result:
                     update = result["statusUpdate"]
                     remote_id = str(update.get("taskId") or "") or remote_id
@@ -301,6 +316,8 @@ def _stream_send(rec, rpc_url, rpc_body, timeout) -> tuple:
         raise _http_failure(exc) from exc
     except urllib.error.URLError as exc:
         raise ExchangeFailed(*_urlopen_error(exc), http_status=0) from exc
+    except (TimeoutError, socket.timeout) as exc:
+        raise ExchangeFailed("timeout", "stream read timed out", rec.http_status or 0) from exc
     if rec.cancel_requested:
         return "", "", [], "", remote_id
     if not saw_any:

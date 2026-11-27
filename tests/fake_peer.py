@@ -1,0 +1,243 @@
+"""A configurable fake A2A v1.0 agent for tests.
+
+Stdlib ``http.server`` bound to 127.0.0.1 on an ephemeral port — the only network the
+tests ever touch. Behaviors are toggled per instance:
+
+- ``token``: require ``Authorization: Bearer <token>`` on every route (401 otherwise)
+- ``streaming``: card advertises streaming; ``SendStreamingMessage`` answers SSE
+- ``delay`` / ``frame_delay``: slow responses (timeouts / mid-stream cancel)
+- ``rpc_status``: answer every POST with a raw HTTP status (401 / 429)
+- ``rpc_body``: ``"ok"`` | ``"bad_json"`` | ``"rpc_error"`` | ``"echo_auth_error"``
+- ``card_kind``: ``"ok"`` | ``"bad_json"`` | ``"malformed"`` (missing required fields)
+- ``state`` / ``reply``: the Task state and text a ``SendMessage`` returns
+- ``cancel_ok``: whether ``CancelTask`` succeeds (else a -32002 JSON-RPC error)
+
+Every request is recorded in ``.requests`` (path, headers, parsed body) so tests can
+assert on what actually crossed the wire.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def make_card(base_url: str, *, streaming: bool = False, name: str = "fake-agent",
+              missing: tuple = (), version: str = "1.0") -> dict:
+    card = {
+        "name": name,
+        "description": "fake peer for tests",
+        "url": base_url + "/",
+        "version": "1.0.0",
+        "protocolVersion": version,
+        "supportedInterfaces": [
+            {"url": base_url + "/", "protocolBinding": "JSONRPC", "protocolVersion": version},
+        ],
+        "capabilities": {"streaming": streaming, "pushNotifications": False,
+                         "stateTransitionHistory": False},
+        "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"],
+        "skills": [{"id": "echo", "name": "echo", "description": "echoes back", "tags": ["echo"]}],
+    }
+    for field in missing:
+        card.pop(field, None)
+    return card
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):  # silence the stderr access log
+        pass
+
+    @property
+    def peer(self):
+        return self.server.peer
+
+    def _authorized(self) -> bool:
+        token = self.peer.token
+        if not token:
+            return True
+        return self.headers.get("Authorization") == f"Bearer {token}"
+
+    def _send_json(self, code: int, payload) -> None:
+        body = payload if isinstance(payload, (bytes, bytearray)) else json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        for key, value in (("Content-Type", "application/json"), ("Content-Length", str(len(body)))):
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(bytes(body))
+
+    def do_GET(self):
+        peer = self.peer
+        path = self.path.split("?")[0].rstrip("/") or "/"
+        if path in ("/.well-known/agent-card.json", "/.well-known/agent.json"):
+            peer.requests.append({"path": path, "headers": dict(self.headers.items()), "body": None})
+            if peer.card_delay:
+                time.sleep(peer.card_delay)
+            if not self._authorized():
+                return self._send_json(401, {"error": "unauthorized"})
+            if peer.card_kind == "bad_json":
+                return self._send_json(200, b"{not json at all")
+            if peer.card_kind == "malformed":
+                return self._send_json(200, make_card(peer.base_url, missing=("name", "description")))
+            return self._send_json(200, make_card(peer.base_url, streaming=peer.streaming))
+        self._send_json(404, {"error": "not found"})
+
+    def do_POST(self):
+        peer = self.peer
+        if not self._authorized():
+            return self._send_json(401, {"error": "unauthorized"})
+        length = int(self.headers.get("Content-Length", 0) or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            request = json.loads(raw.decode("utf-8"))
+        except json.JSONDecodeError:
+            request = {}
+        peer.requests.append({"path": self.path, "headers": dict(self.headers.items()), "body": request})
+        if peer.rpc_status is not None:
+            return self._send_json(peer.rpc_status, {"error": "raw status"})
+        if peer.delay:
+            time.sleep(peer.delay)
+        if peer.rpc_body == "bad_json":
+            return self._send_json(200, b"<<<not json>>>")
+        if peer.rpc_body == "echo_auth_error":
+            return self._send_json(200, {"jsonrpc": "2.0", "id": request.get("id"),
+                                         "error": {"code": -32050,
+                                                   "message": f"rejected credential {self.headers.get('Authorization')}"}})
+        if peer.rpc_body == "rpc_error":
+            return self._send_json(200, {"jsonrpc": "2.0", "id": request.get("id"),
+                                         "error": {"code": -32000, "message": "nope"}})
+        method = request.get("method", "")
+        handler_map = {
+            "SendMessage": FakePeer._rpc_send,
+            "SendStreamingMessage": FakePeer._rpc_stream,
+            "CancelTask": FakePeer._rpc_cancel,
+            "ListTasks": FakePeer._rpc_list_tasks,
+            "GetTask": FakePeer._rpc_get_task,
+        }
+        peer_method = handler_map.get(method)
+        if peer_method is None:
+            return self._send_json(200, {"jsonrpc": "2.0", "id": request.get("id"),
+                                         "error": {"code": -32601, "message": f"method not found: {method}"}})
+        peer_method(peer, self, request)
+
+
+class FakePeer:
+    """Run one fake peer: ``peer = FakePeer(...); peer.start(); ... peer.stop()``."""
+
+    def __init__(self, *, token: str | None = None, streaming: bool = False, reply: str = "fake reply",
+                 state: str = "TASK_STATE_COMPLETED", delay: float = 0.0, frame_delay: float = 0.0,
+                 card_delay: float = 0.0, rpc_status: int | None = None, rpc_body: str = "ok",
+                 card_kind: str = "ok", cancel_ok: bool = True):
+        self.token = token
+        self.streaming = streaming
+        self.reply = reply
+        self.state = state
+        self.delay = delay
+        self.frame_delay = frame_delay
+        self.card_delay = card_delay
+        self.rpc_status = rpc_status
+        self.rpc_body = rpc_body
+        self.card_kind = card_kind
+        self.cancel_ok = cancel_ok
+        self.base_url = ""
+        self.requests: list[dict] = []
+        self._server: ThreadingHTTPServer | None = None
+
+    # -- lifecycle ------------------------------------------------------------
+    def start(self) -> "FakePeer":
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self._server.daemon_threads = True
+        self._server.peer = self
+        self.base_url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        threading.Thread(target=self._server.serve_forever, name="fake-a2a-peer", daemon=True).start()
+        return self
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+
+    def __enter__(self):
+        return self.start()
+
+    def __exit__(self, *exc_info):
+        self.stop()
+
+    # -- JSON-RPC handlers ------------------------------------------------------
+    def _message_text(self, request: dict) -> str:
+        message = (request.get("params") or {}).get("message") or {}
+        return "".join(part.get("text", "") for part in message.get("parts", []) if isinstance(part, dict))
+
+    def _task(self, request: dict, state: str | None = None, reply: str | None = None,
+              task_id: str = "task-fake-1") -> dict:
+        message = (request.get("params") or {}).get("message") or {}
+        context_id = message.get("contextId", "ctx-fake")
+        state = state or self.state
+        reply = self.reply if reply is None else reply
+        task: dict = {"id": task_id, "contextId": context_id,
+                      "status": {"state": state, "timestamp": "2026-01-01T00:00:00.000Z"}}
+        if reply and state in ("TASK_STATE_COMPLETED", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_WORKING"):
+            task["status"]["message"] = {"role": "ROLE_AGENT", "contextId": context_id, "messageId": "m-fake-1",
+                                         "parts": [{"text": reply, "mediaType": "text/plain"}]}
+        if state == "TASK_STATE_COMPLETED" and reply:
+            task["artifacts"] = [{"artifactId": "artifact-fake-1",
+                                  "parts": [{"text": reply, "mediaType": "text/plain"}]}]
+        return task
+
+    def _rpc_send(self, handler, request: dict) -> None:
+        task = self._task(request)
+        handler._send_json(200, {"jsonrpc": "2.0", "id": request.get("id"), "result": {"task": task}})
+
+    def _rpc_stream(self, handler, request: dict) -> None:
+        request_id = request.get("id")
+        task = self._task(request, state="TASK_STATE_SUBMITTED", reply="")
+        frames: list[str] = []
+
+        def frame(payload: dict) -> None:
+            frames.append("data: " + json.dumps({"jsonrpc": "2.0", "id": request_id, "result": payload},
+                                                ensure_ascii=False) + "\n\n")
+
+        frame({"task": task})
+        frame({"statusUpdate": {"taskId": task["id"], "contextId": task["contextId"],
+                                "status": {"state": "TASK_STATE_WORKING", "timestamp": ""}}})
+        frame({"statusUpdate": {"taskId": task["id"], "contextId": task["contextId"],
+                                "status": {"state": "TASK_STATE_WORKING", "timestamp": "",
+                                           "message": {"role": "ROLE_AGENT", "messageId": "m-2",
+                                                       "parts": [{"text": "working on it", "mediaType": "text/plain"}]}}}})
+        frame({"artifactUpdate": {"taskId": task["id"], "contextId": task["contextId"],
+                                  "artifact": {"artifactId": "artifact-fake-1",
+                                               "parts": [{"text": self.reply, "mediaType": "text/plain"}]}}})
+        frame({"statusUpdate": {"taskId": task["id"], "contextId": task["contextId"],
+                                "status": {"state": self.state, "timestamp": ""}}})
+        frames.append(": done\n\n")
+        self._send_sse(handler, frames)
+
+    def _send_sse(self, handler, frames: list[str]) -> None:
+        handler.send_response(200)
+        for key, value in (("Content-Type", "text/event-stream"), ("Cache-Control", "no-cache")):
+            handler.send_header(key, value)
+        handler.end_headers()
+        for chunk in frames:
+            if self.frame_delay:
+                time.sleep(self.frame_delay)
+            handler.wfile.write(chunk.encode("utf-8"))
+            handler.wfile.flush()
+
+    def _rpc_cancel(self, handler, request: dict) -> None:
+        task_id = (request.get("params") or {}).get("id") or (request.get("params") or {}).get("taskId")
+        if not self.cancel_ok:
+            return handler._send_json(200, {"jsonrpc": "2.0", "id": request.get("id"),
+                                         "error": {"code": -32002, "message": "task not cancelable"}})
+        task = self._task(request, state="TASK_STATE_CANCELED", reply="", task_id=task_id or "task-fake-1")
+        handler._send_json(200, {"jsonrpc": "2.0", "id": request.get("id"), "result": {"task": task}})
+
+    def _rpc_list_tasks(self, handler, request: dict) -> None:
+        handler._send_json(200, {"jsonrpc": "2.0", "id": request.get("id"),
+                              "result": {"tasks": [self._task(request)], "nextPageToken": "", "totalSize": 1}})
+
+    def _rpc_get_task(self, handler, request: dict) -> None:
+        task_id = (request.get("params") or {}).get("id") or (request.get("params") or {}).get("taskId")
+        handler._send_json(200, {"jsonrpc": "2.0", "id": request.get("id"),
+                              "result": self._task(request, task_id=task_id or "task-fake-1")})

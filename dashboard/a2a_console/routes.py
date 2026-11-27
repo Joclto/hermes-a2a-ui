@@ -289,6 +289,7 @@ def conversation(context_id: str, limit: int = Query(default=200, ge=1, le=200))
         return _unavailable(exc)
     if not result:
         raise HTTPException(status_code=404, detail=f"no persisted conversation '{context_id}'")
+    result["messages"] = safety.mask_json(result.get("messages"), safety.known_secrets())
     return result
 
 
@@ -338,9 +339,11 @@ def task_cancel(task_id: str) -> dict:
 @router.get("/audit")
 def audit(limit: int = Query(default=200, ge=1, le=1000), direction: str = "", peer: str = "") -> dict:
     try:
-        return localstate.audit_tail(limit, direction=direction.strip(), peer=peer.strip())
+        result = localstate.audit_tail(limit, direction=direction.strip(), peer=peer.strip())
     except PluginUnavailable as exc:
         return _unavailable(exc)
+    result["records"] = safety.mask_json(result.get("records"), safety.known_secrets())
+    return result
 
 
 # --- Events WebSocket -----------------------------------------------------------------------------
