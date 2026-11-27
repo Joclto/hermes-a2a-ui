@@ -1,6 +1,8 @@
-[build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+# Metadata only — the same shape Hermes plugins with a dashboard/ + desktop/
+# layout ship. Deliberately NO [build-system]: the plugin is loaded in place, and
+# declaring a build backend makes the environment sync build it as a distribution,
+# where setuptools refuses this flat layout (`dashboard/` and `desktop/` are both
+# top-level dirs) and `hermes plugins enable` is refused. Guarded by a test.
 
 [project]
 name = "a2a-console"
@@ -20,11 +22,6 @@ dev = ["pytest"]
 
 [project.urls]
 Documentation = "https://example.com/a2a-console/docs"
-
-[tool.setuptools]
-# The Python package that matters at runtime is dashboard/a2a_console, which the
-# dashboard loads in place (no wheel build or pip install is required to run the
-# plugin). Keep this metadata-only.
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

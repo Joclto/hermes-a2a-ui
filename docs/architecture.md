@@ -24,7 +24,7 @@ test suite asserts this for the serialized text of every endpoint.
 a2a-console/
   plugin.yaml               manifest (no tools/hooks/commands declared)
   __init__.py               no-op register(ctx)
-  pyproject.toml            metadata; zero runtime deps (fastapi comes from Hermes); dev extra: pytest
+  pyproject.toml            metadata only; zero runtime deps (fastapi comes from Hermes); dev extra: pytest; no [build-system] — the plugin is loaded in place (a build backend would make `hermes plugins enable` build it and fail on the flat layout)
   desktop/
     plugin.js               the desktop half: /a2a page, sidebar row, palette entry, en/zh bundles
   dashboard/
