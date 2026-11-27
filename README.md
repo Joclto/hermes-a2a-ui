@@ -126,6 +126,32 @@ $env:PYTHONDONTWRITEBYTECODE = "1"
 - The only network traffic is the in-test fake A2A peer on 127.0.0.1.
 - Validate the manifest with: `hermes plugins validate <path to this repository> --json`
 
+## Disclosure
+
+What you should know before installing (catalog rule 13):
+
+- **Network calls.** The backend dials A2A peers over HTTP(S): the peers configured in
+  your `a2a_agents` (with their configured credentials), URLs you explicitly enter in
+  the console (`/discover`, `/rpc`, `/call` URL form — never with credentials), and your
+  own loopback listener for `GET /card`. It never calls any other third-party service
+  and never sends telemetry.
+- **Reads outside its own folder.** It reads, through the built-in platform plugin's own
+  readers, your Hermes `a2a_agents` configuration, the inbound A2A token configuration
+  (booleans/counts only leave the backend), the `a2a_conversations/` logs and the
+  `a2a_audit.jsonl` audit file under your Hermes home. It writes only what the built-in
+  functions write (conversation entries, audit rows, metrics) plus the panel markers
+  documented in `docs/architecture.md`.
+- **Credentials.** Peer tokens and inbound A2A tokens are held in memory only to make
+  calls and to be masked out of every response, log, event, and record. They are never
+  written to plugin files, never returned by any endpoint, and never logged. The test
+  suite greps every serialized response for token literals and asserts zero hits.
+- **Background work.** Each panel-initiated call runs on a short-lived worker thread
+  until the peer answers or the configured timeout fires; there are no long-running
+  background processes, no shell commands, and no auto-approval of anything.
+- **Dependency.** Peer-facing features reuse the bundled A2A platform plugin; without
+  it the console degrades to explicit `{"available": false}` responses rather than
+  guessing.
+
 ## License
 
 [MIT](LICENSE) © 2026 Joclto
