@@ -125,10 +125,13 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         peer = self.peer
-        if not self._authorized():
-            return self._send_json(401, {"error": "unauthorized"})
+        # Drain the request body BEFORE any answer, 401 included: closing a socket that still
+        # holds unread data resets the connection on Windows (WinError 10053) and the client
+        # loses the response it was about to read — about 2% of undrained 401s under load.
         length = int(self.headers.get("Content-Length", 0) or 0)
         raw = self.rfile.read(length) if length else b"{}"
+        if not self._authorized():
+            return self._send_json(401, {"error": "unauthorized"})
         try:
             request = json.loads(raw.decode("utf-8"))
         except json.JSONDecodeError:
