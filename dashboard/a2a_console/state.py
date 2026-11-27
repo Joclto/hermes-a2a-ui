@@ -71,6 +71,7 @@ class ExchangeRecord:
         self.reply = ""
         self.artifacts: list[str] = []
         self.error: dict[str, str] = {}
+        self.redirect: dict[str, Any] = {}  # set when a temporary target answered 3xx
         self.http_status: Optional[int] = None
         self.progress: deque[dict] = deque(maxlen=PROGRESS_LIMIT)
         self.created_ts = time.time()
@@ -84,6 +85,7 @@ class ExchangeRecord:
         self._rpc_url = ""
         self._remote_task_id = ""
         self._card: Optional[dict] = None
+        self._no_redirect = False  # temporary (operator-entered URL) target: never follow 3xx
         self._started = self.created_ts
 
     def touch(self) -> None:
@@ -104,6 +106,7 @@ class ExchangeRecord:
             "reply": self.reply,
             "artifacts": list(self.artifacts),
             "error": dict(self.error),
+            "redirect": dict(self.redirect),
             "http_status": self.http_status,
             "progress": list(self.progress),
             "created": self.created_iso,

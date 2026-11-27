@@ -29,6 +29,9 @@ import urllib.error
 import urllib.request
 from typing import Any, Optional
 
+from . import peerhttp
+from .peerhttp import PeerRedirected
+
 log = logging.getLogger(__name__)
 
 AUDIT_MARKER = "[a2a-console] "
@@ -122,6 +125,10 @@ def start_exchange(peer_ref: str, peer: dict, message: str, context_id: str) -> 
 def _run(rec, peer_ref: str, peer: dict, message: str) -> None:
     try:
         _run_inner(rec, peer_ref, peer, message)
+    except PeerRedirected as exc:
+        # A temporary target tried to bounce us elsewhere (30x): reported as a structured
+        # result, no second request ever issued (see a2a_console.peerhttp).
+        _fail(rec, "redirected", exc.message(), exc.status, redirect=exc.payload())
     except ExchangeFailed as exc:
         _fail(rec, exc.kind, exc.message, exc.http_status)
     except Exception as exc:  # noqa: BLE001 - the worker must never die silently
@@ -144,10 +151,21 @@ def _run_inner(rec, peer_ref: str, peer: dict, message: str) -> None:
     headers = tools._auth_header(peer.get("auth") or {})
     rec._headers = headers
     timeout = int(peer.get("timeout") or 120)
+    # Operator-entered temporary targets (URL form) never follow redirects: every request
+    # runs through peerhttp and a 3xx becomes the exchange's structured terminal result.
+    from .peers import is_temporary
+
+    no_redirect = is_temporary(peer)
+    rec._no_redirect = no_redirect
 
     card = None
     try:
-        card = tools._fetch_card(base_url, headers, min(timeout, 30))
+        if no_redirect:
+            card = peerhttp.fetch_card(base_url, headers, min(timeout, 30))
+        else:
+            card = tools._fetch_card(base_url, headers, min(timeout, 30))
+    except PeerRedirected:
+        raise  # _run turns this into the structured redirect result
     except Exception:
         card = None  # best-effort, exactly like the built-in tools; plain message/send at base url
     rec._card = card if isinstance(card, dict) else None
@@ -194,7 +212,12 @@ def _blocking_send(rec, rpc_url, rpc_body, headers, timeout) -> tuple:
     """One blocking ``SendMessage`` — mirrors the tail of ``tools._send_task``."""
     tools, protocol, _security = _modules()
     try:
-        resp = tools._http_post_json(rpc_url, rpc_body, headers, timeout)
+        if rec._no_redirect:
+            resp = peerhttp.post_json(rpc_url, rpc_body, headers, timeout)
+        else:
+            resp = tools._http_post_json(rpc_url, rpc_body, headers, timeout)
+    except PeerRedirected:
+        raise  # structured redirect result (temporary targets only)
     except urllib.error.HTTPError as exc:
         rec.http_status = exc.code
         raise _http_failure(exc) from exc
@@ -257,8 +280,9 @@ def _stream_send(rec, rpc_url, rpc_body, timeout) -> tuple:
     reply_ctx = ""
     saw_any = False
     deadline = time.time() + max(1, timeout)
+    open_fn = peerhttp.open_stream if rec._no_redirect else urllib.request.urlopen
     try:
-        with urllib.request.urlopen(request, timeout=max(1, timeout)) as resp:
+        with open_fn(request, timeout=max(1, timeout)) as resp:
             rec.http_status = int(getattr(resp, "status", 200) or 200)
             for raw_line in resp:
                 if rec.cancel_requested:
@@ -388,11 +412,13 @@ def _complete(rec, state_value: str, reply: str, artifacts: list[str], reply_ctx
         if error_note:
             target.error = {"kind": "peer_error", "message": error_note}
 
-    # Persist + count the reply exactly like the built-in tools (raw text, pre-masking).
+    # Persist the reply through the built-in writer in the SAME masked shape the API
+    # returned (token boundary: a2a_conversations/*.jsonl is readable by the agent via
+    # a2a_history, so a peer echoing our Authorization header must not land there raw).
     try:
         final_ctx = (reply_ctx or "").strip() or rec.context_id
         if normalized in (state.EXCHANGE_COMPLETED, state.EXCHANGE_INPUT_REQUIRED) and reply:
-            protocol.persist_message(final_ctx, "agent", reply, rec.task_id)
+            protocol.persist_message(final_ctx, "agent", reply_text, rec.task_id)
             protocol.metrics.inbound_total += 1
             if final_ctx != rec.context_id:
                 rec.context_id = final_ctx
@@ -401,14 +427,22 @@ def _complete(rec, state_value: str, reply: str, artifacts: list[str], reply_ctx
     state.hub.publish("task.update", {"exchange_id": rec.exchange_id, "state": rec.state})
 
 
-def _fail(rec, kind: str, message: str, http_status: Optional[int] = None) -> None:
+def _fail(rec, kind: str, message: str, http_status: Optional[int] = None,
+          redirect: Optional[dict] = None) -> None:
+    from . import safety
     from . import state
 
+    # Error text can quote peer-supplied content (e.g. a JSON-RPC error echoing our
+    # Authorization header): mask before it lands on the record — the record feeds the
+    # API view, events, and any future disk/log surface.
+    safe_message = safety.mask_text(str(message or ""), safety.known_secrets())
     with _transition(rec) as target:
         if target is None:
             return
         target.state = state.EXCHANGE_FAILED
-        target.error = {"kind": kind, "message": message}
+        target.error = {"kind": kind, "message": safe_message}
+        if redirect:
+            target.redirect = dict(redirect)
         target.finished_iso = state.iso_now()
         target.duration_ms = round((time.time() - target._started) * 1000, 1)
         if http_status is not None:
@@ -435,7 +469,10 @@ def cancel_exchange(exchange_id: str) -> Optional[dict]:
             tools, protocol, _security = _modules()
             body = {"jsonrpc": "2.0", "id": protocol.new_task_id(), "method": "CancelTask",
                     "params": {"id": rec._remote_task_id, "taskId": rec._remote_task_id}}
-            tools._http_post_json(rec._rpc_url, body, rec._headers, CANCEL_TIMEOUT)
+            if rec._no_redirect:
+                peerhttp.post_json(rec._rpc_url, body, rec._headers, CANCEL_TIMEOUT)
+            else:
+                tools._http_post_json(rec._rpc_url, body, rec._headers, CANCEL_TIMEOUT)
         except Exception:
             log.debug("a2a-console: remote tasks/cancel failed (ignored)", exc_info=True)
 

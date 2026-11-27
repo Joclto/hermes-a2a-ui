@@ -338,17 +338,22 @@ def cancel_inbound_task(task_id: str) -> dict:
 
 def peer_tasks(peer_name: str) -> dict:
     """``GET /tasks?peer=`` — the peer's ``ListTasks`` via its card's JSONRPC interface."""
-    from . import safety
-    from .peers import fetch_card, resolve_peer_ref, error_kind
+    from . import peerhttp, safety
+    from .peerhttp import PeerRedirected
+    from .peers import error_kind, fetch_card, is_temporary, resolve_peer_ref
 
     peer = resolve_peer_ref(peer_name)
+    temporary = is_temporary(peer)
     base_url = str(peer.get("url") or "")
     from . import a2a_attr, a2a_module
 
     tools = a2a_module("tools")
     headers = a2a_attr(tools, "_auth_header")(peer.get("auth") or {})
     try:
-        card = fetch_card(base_url, headers, 15)
+        card = fetch_card(base_url, headers, 15, allow_redirects=not temporary)
+    except PeerRedirected as exc:
+        return {"available": True, "reachable": False, "redirect": exc.payload(),
+                "error": {"kind": "redirected", "message": exc.message()}}
     except Exception as exc:
         kind, message = error_kind(exc)
         return {"available": True, "reachable": False, "error": {"kind": kind, "message": message}}
@@ -360,7 +365,13 @@ def peer_tasks(peer_name: str) -> dict:
     body = {"jsonrpc": "2.0", "id": a2a_attr(a2a_module("protocol"), "new_task_id")(),
             "method": "ListTasks", "params": {"pageSize": 50}}
     try:
-        resp = a2a_attr(tools, "_http_post_json")(rpc_url, body, headers, int(peer.get("timeout") or 30))
+        if temporary:
+            resp = peerhttp.post_json(rpc_url, body, headers, int(peer.get("timeout") or 30))
+        else:
+            resp = a2a_attr(tools, "_http_post_json")(rpc_url, body, headers, int(peer.get("timeout") or 30))
+    except PeerRedirected as exc:
+        return {"available": True, "reachable": True, "supported": True,
+                "redirect": exc.payload(), "error": {"kind": "redirected", "message": exc.message()}}
     except Exception as exc:
         kind, message = error_kind(exc)
         return {"available": True, "reachable": True, "supported": True,

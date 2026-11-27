@@ -32,6 +32,7 @@ a2a-console/
       __init__.py           lazy-import helpers + PluginUnavailable
       state.py              exchange registry, traffic ring, event hub (all bounded, thread-safe)
       safety.py             temporary-URL guard (SSRF), known-secret collection + masking
+      peerhttp.py           no-redirect opener for temporary addresses; structured 3xx results
       peers.py              peer listing/probing, card fetching, summaries, v1.0 findings
       exchange.py           /call engine: blocking send + SSE streaming, cancel
       localstate.py         /status, local card, live adapter tasks, conversations, audit tail
@@ -82,12 +83,12 @@ A missing built-in plugin gets **200** with `available: false` — never a 500.
 | `GET /status` | Inbound state: `platform_enabled`, `port`, `bind_scope` (`loopback`/`widened`), `card_name`, `token_configured` + `peer_token_count` + `shared_token_configured` (**booleans/counts only**), `trusted_peer_count`, `allow_all`, `task_store` stats (active/terminal/max kept), `metrics` snapshot, `platform_plugin_available`, `plugin_version`, `adapter_connected` |
 | `GET /peers?probe=0\|1` | Configured peers from `a2a_agents`: `name`, `url`, `auth_type`, `auth_configured` (bool), `timeout`, `capabilities`. `probe=1` fetches each card serially with the peer's own credentials; adds `reachable`, `latency_ms`, `protocol`, `agent_name`, `findings`, or `error {kind, message}`. Total budget 15 s (`A2A_CONSOLE_PROBE_BUDGET` env); exhausted peers get `kind: budget_exhausted` |
 | `GET /peers/{name}/card` | Peer card verbatim + human-readable `summary` + `findings` |
-| `POST /discover` | body `{url}`: card + summary + findings for any policy-allowed URL. Sends **no credentials**, writes no config. URL policy: http(s) only; loopback always allowed; otherwise the shared SSRF check (`tools.url_safety.is_safe_url`, honors `security.allow_private_urls`) must pass or the endpoint returns 400 |
+| `POST /discover` | body `{url}`: card + summary + findings for any policy-allowed URL. Sends **no credentials**, writes no config, and never follows redirects: a 3xx comes back structured (`reachable: false`, `redirect: {status, location_host}`, `error.kind: "redirected"`). URL policy: http(s) only; loopback always allowed; otherwise the shared SSRF check (`tools.url_safety.is_safe_url`, honors `security.allow_private_urls`) must pass or the endpoint returns 400 |
 | `GET /card` | Our own inbound card, fetched over `http://127.0.0.1:<port>/.well-known/agent-card.json`; reports honestly (`available: false`, `platform_enabled: false`) when the platform is off |
 | `POST /call` | body `{peer, message, context_id?}`. `peer` is a configured name or an http(s) URL (URL form is SSRF-guarded, no credentials). Returns immediately `{exchange_id, context_id, task_id}`; the call proceeds on a worker thread |
-| `GET /exchanges/{id}` | Progress: `state` (`queued`/`working`/`completed`/`failed`/`input-required`/`canceled`), `reply`, `artifacts`, `error`, `progress` (streaming events), `duration_ms`, `remote_task_id` |
+| `GET /exchanges/{id}` | Progress: `state` (`queued`/`working`/`completed`/`failed`/`input-required`/`canceled`), `reply`, `artifacts`, `error`, `redirect` (set when a temporary target answered 3xx: `status` + `location_host`), `progress` (streaming events), `duration_ms`, `remote_task_id` |
 | `POST /exchanges/{id}/cancel` | Cancels: attempts the peer's `CancelTask` **only when** the exchange knows a JSONRPC interface from the peer's card *and* the remote task id (the console's reading of "the card declares support" — v1.0 cards carry no cancel capability flag). Regardless of the peer's answer the local terminal state becomes `canceled`; a late reply cannot overwrite it |
-| `POST /rpc` | body `{peer\|url, method, params, timeout?}`: raw JSON-RPC console. Configured peers get their auth header injected; `url` targets get none. Only whitelisted A2A JSON-RPC methods are allowed (SendMessage/message/send, GetTask, ListTasks, CancelTask, push-config CRUD); streaming methods are refused with a pointer to `/call`. Request+response land in the traffic ring (masked). Peer HTTP statuses are returned as structured `ok: false` + `http_status` payloads — never as 401/429 responses (the dashboard auth layer owns those codes on this mount) |
+| `POST /rpc` | body `{peer\|url, method, params, timeout?}`: raw JSON-RPC console. Configured peers get their auth header injected; `url` targets get none and never follow redirects (3xx → structured `ok: false` + `redirect: {status, location_host}`, also recorded in the traffic ring). Only whitelisted A2A JSON-RPC methods are allowed (SendMessage/message/send, GetTask, ListTasks, CancelTask, push-config CRUD); streaming methods are refused with a pointer to `/call`. Request+response land in the traffic ring (masked). Peer HTTP statuses are returned as structured `ok: false` + `http_status` payloads — never as 401/429 responses (the dashboard auth layer owns those codes on this mount) |
 | `GET /traffic?limit=` | Panel-initiated traffic ring (default cap 200, `A2A_CONSOLE_TRAFFIC_LIMIT`): `ts`, `target`, `method`, `http_status`, `latency_ms`, `request`, `response`, `findings` |
 | `DELETE /traffic` | Clears the ring |
 | `GET /conversations` | Persisted conversations: `context_id`, `message_count`, `first_ts`/`last_ts`, `direction` (from the audit record matching the first message's task id; null when unknown), `peer` (same inference; null when unknown), `origin` (`"panel"` when the first user entry carries the console marker, else null) |
@@ -140,13 +141,21 @@ built-in function signature:
   served `/audit` records and `/conversations` messages, with `[redacted]`.
 - Text typed into the panel is additionally masked against known secret values *after*
   `security.redact_outbound`, before it reaches the peer, the audit file, or the
-  conversation log — so a credential pasted into the panel cannot end up in any log
-  either.
+  conversation log.
+- **Everything flowing to disk, audit, or logs is the masked shape** — identical to what
+  `view()` returns over the API. This includes the peer's reply text (persisted through
+  `protocol.persist_message` only after `safety.mask_text`), artifacts, streaming
+  progress, and error texts (an exchange failing on a JSON-RPC error that echoes our
+  Authorization header lands masked on the record, so no response or event carries the
+  value either).
 - No handler logs request headers; exception messages rendered to clients carry only
   status codes, error kinds, or exception class names.
 - `tests/test_token_leak.py` asserts, for every endpoint's serialized response text
   (including 404 bodies and WebSocket frames), zero hits for four test token literals —
   including the case where the operator deliberately sends a credential as the message.
+  It also runs the acceptance probe: a fake peer that echoes its received Authorization
+  header into the reply (blocking and streaming) must leave zero token hits across
+  **every file under `HERMES_HOME`**.
 
 On-disk artifacts written by the *built-in* functions keep built-in semantics (the
 conversation log and audit file are the agent's own records); the console additionally
@@ -160,8 +169,21 @@ User-entered URLs (`/discover`; `/rpc` and `/call` with a `url`) are validated b
 allowed; anything else must pass the shared Hermes SSRF guard
 (`tools.url_safety.is_safe_url`, which resolves every address and honors
 `security.allow_private_urls` while never lifting the cloud-metadata block). Failures
-return 400 with the reason. Configured peers (by name) get no extra restrictions — the
-same behavior as the built-in tools.
+return 400 with the reason.
+
+Because the check only covers the *original* address, requests to temporary addresses
+never follow redirects: every card fetch, JSON-RPC POST, and SSE stream to a
+temporary address runs through `a2a_console.peerhttp`'s module-local opener (a
+subclass of `urllib.request.HTTPRedirectHandler` whose `redirect_request` returns
+`None`; `build_opener` only, **never** `install_opener` — the gateway process shares
+the global default opener with Hermes itself). A 3xx answer is surfaced as a
+structured result — `redirect: {status, location_host}` plus a token-free
+`error.kind: "redirected"` message — and no second request is issued to the new
+address (`/discover`, `/rpc`, `/peers/{url}/card`, `/tasks?peer=<url>`, and the whole
+`/call` exchange lifecycle incl. the remote `CancelTask`; the exchange fails with
+`error.kind: "redirected"` and carries the same `redirect` payload in its view).
+Configured peers (by name) keep the built-in tools' behavior — redirects are followed,
+the same as the built-in tools.
 
 ## Bounded memory
 

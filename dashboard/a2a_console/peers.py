@@ -53,6 +53,13 @@ def peer_label_for_url(url: str) -> str:
         return "unknown-target"
 
 
+def is_temporary(peer: dict) -> bool:
+    """True for operator-entered URL targets (``resolve_peer_ref``'s url form). These get
+    the stricter no-redirect HTTP behavior (``a2a_console.peerhttp``); configured peers
+    keep the built-in tools' behavior."""
+    return str(peer.get("source") or "") == "url"
+
+
 def resolve_peer_ref(peer_ref: str) -> dict:
     """Name -> configured peer dict (via the built-in resolver); URL -> a token-less peer.
 
@@ -106,13 +113,20 @@ def error_kind(exc: Exception) -> tuple[str, str]:
     return "error", exc.__class__.__name__
 
 
-def fetch_card(url: str, headers: dict, timeout: float) -> dict:
-    """Agent Card via the built-in fetcher (v1.0 path with the v0.2 alias fallback)."""
+def fetch_card(url: str, headers: dict, timeout: float, allow_redirects: bool = True) -> dict:
+    """Agent Card via the built-in fetcher (v1.0 path with the v0.2 alias fallback).
+    Temporary addresses must pass ``allow_redirects=False``: the fetch then runs through
+    the module-local no-redirect twin in :mod:`a2a_console.peerhttp`."""
+    capped = max(1, min(int(timeout), _CARD_TIMEOUT_CAP))
+    if not allow_redirects:
+        from . import peerhttp
+
+        return peerhttp.fetch_card(url, headers or {}, capped)
     from . import a2a_attr, a2a_module
 
     tools = a2a_module("tools")
     fetcher = a2a_attr(tools, "_fetch_card")
-    return fetcher(url, headers or {}, max(1, min(int(timeout), _CARD_TIMEOUT_CAP)))
+    return fetcher(url, headers or {}, capped)
 
 
 def card_summary(url: str, card: Any) -> dict:

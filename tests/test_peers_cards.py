@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from conftest import TOKEN_ALPHA, TOKEN_BETA
+from conftest import TOKEN_ALPHA, TOKEN_BETA, call_and_wait, wait_terminal
 from fake_peer import FakePeer
 
 
@@ -130,3 +130,66 @@ def test_rpc_peer_form_injects_credentials(console, peer_config):
         assert payload["result"]["id"] == "task-fake-1"  # GetTask result is the Task itself
         authed = [r for r in peer.requests if r["headers"].get("Authorization") == f"Bearer {TOKEN_ALPHA}"]
         assert authed, "the console must inject the configured bearer header"
+
+
+def test_temporary_url_redirect_not_followed(console):
+    """§2.2: a temporary (operator-entered) address answering 302 gets a structured 3xx
+    result (status + Location host); the redirect target is never contacted."""
+    with FakePeer() as inner:
+        with FakePeer(redirect_to=inner.base_url + "/.well-known/agent-card.json") as main:
+            client = console.client
+
+            # /discover (card fetch)
+            payload = client.post("/discover", json={"url": main.base_url}).json()
+            assert payload["reachable"] is False
+            assert payload["redirect"]["status"] == 302
+            assert payload["redirect"]["location_host"] == "127.0.0.1"
+            assert payload["error"]["kind"] == "redirected"
+
+            # /rpc url form (JSON-RPC POST)
+            payload = client.post("/rpc", json={"url": main.base_url, "method": "GetTask",
+                                                "params": {"id": "task-fake-1"}}).json()
+            assert payload["ok"] is False
+            assert payload["http_status"] == 302
+            assert payload["redirect"] == {"status": 302, "location_host": "127.0.0.1"}
+            record = client.get("/traffic?limit=5").json()["records"][0]
+            assert record["http_status"] == 302
+            assert record["redirect"] == {"status": 302, "location_host": "127.0.0.1"}
+
+            # /call URL form (card fetch fails fast inside the exchange)
+            view = client.post("/call", json={"peer": main.base_url, "message": "hi"}).json()
+            final = wait_terminal(client, view["exchange_id"])
+            assert final["state"] == "failed"
+            assert final["error"]["kind"] == "redirected"
+            assert final["redirect"] == {"status": 302, "location_host": "127.0.0.1"}
+            assert final["http_status"] == 302
+
+            # /tasks?peer=<url> (card + ListTasks)
+            payload = client.get(f"/tasks?peer={main.base_url}").json()
+            assert payload["redirect"]["status"] == 302
+            assert payload["error"]["kind"] == "redirected"
+
+            # zero hits on the second handler: no request ever reached the redirect target
+            assert inner.requests == []
+
+
+def test_configured_peer_redirect_still_follows(console, peer_config):
+    """§2.2: configured peers keep the built-in tools' behavior — the card GET redirect is
+    followed (default opener), and the POST redirect surfaces as a raw HTTP failure exactly
+    like the built-in tools (urllib does not auto-follow 307 on POST)."""
+    with FakePeer(reply="redirected reply") as inner, FakePeer(post_redirect_status=307) as main:
+        main.redirect_to = inner.base_url + "/.well-known/agent-card.json"
+        _set(peer_config, "alpha", main.base_url)
+        client = console.client
+
+        _view, final = call_and_wait(client, {"peer": "alpha", "message": "hi"})
+        assert final["state"] == "completed"
+        assert final["reply"] == "redirected reply"
+        assert any(r["path"].startswith("/.well-known/") for r in inner.requests), \
+            "the card GET redirect must have been followed by the default opener"
+
+        payload = client.post("/rpc", json={"peer": "alpha", "method": "GetTask",
+                                            "params": {"id": "task-fake-1"}}).json()
+        assert payload["ok"] is False
+        assert payload["http_status"] == 307
+        assert "HTTP 307" in payload["error"]["message"]

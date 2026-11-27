@@ -23,7 +23,7 @@ from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconn
 from pydantic import BaseModel, Field
 
 from . import PLUGIN_ID, PLUGIN_VERSION, PluginUnavailable
-from . import exchange, localstate, peers, safety, state
+from . import exchange, localstate, peers, peerhttp, safety, state
 
 log = logging.getLogger(__name__)
 
@@ -69,12 +69,20 @@ def _unavailable(exc: PluginUnavailable) -> dict:
 
 
 def _rpc_response_body(resp: Any, rpc_url: str, method: str, request_body: dict,
-                       http_status: int, latency_ms: float, ts: str) -> dict:
+                       http_status: int, latency_ms: float, ts: str,
+                       redirect_payload: Optional[dict] = None,
+                       redirect_message: str = "") -> dict:
     """Build the console reply + traffic record for one /rpc exchange (both masked)."""
     secrets = safety.known_secrets()
-    if isinstance(resp, dict) and "error" not in resp:
+    if redirect_payload is not None:
+        # Temporary target answered 3xx: structured result, no follow-up request happened.
+        error_body = {"code": -32603, "message": redirect_message}
+        response_value: Any = {"error": error_body}
+        payload = {"ok": False, "http_status": http_status, "redirect": redirect_payload,
+                   "error": error_body}
+    elif isinstance(resp, dict) and "error" not in resp:
         masked_result = safety.mask_json(resp.get("result"), secrets)
-        response_value: Any = masked_result
+        response_value = masked_result
         payload = {"ok": True, "http_status": http_status, "result": masked_result}
     else:
         error = resp.get("error") if isinstance(resp, dict) else {"code": -32603,
@@ -92,6 +100,8 @@ def _rpc_response_body(resp: Any, rpc_url: str, method: str, request_body: dict,
         "response": response_value,
         "findings": [],
     }
+    if redirect_payload is not None:
+        record["redirect"] = redirect_payload
     state.traffic.add(record)
     state.hub.publish("traffic.new", {"target": record["target"], "method": record["method"],
                                       "http_status": record["http_status"], "ts": record["ts"]})
@@ -133,12 +143,16 @@ def peer_card(name: str) -> dict:
         return _unavailable(exc)
     except safety.UrlPolicyError as exc:
         raise HTTPException(status_code=400, detail=exc.detail)
+    temporary = peers.is_temporary(peer)
     try:
         from . import a2a_attr, a2a_module
+        from .peerhttp import PeerRedirected
 
         tools = a2a_module("tools")
         headers = a2a_attr(tools, "_auth_header")(peer.get("auth") or {})
-        card = peers.fetch_card(str(peer.get("url") or ""), headers, 15)
+        card = peers.fetch_card(str(peer.get("url") or ""), headers, 15, allow_redirects=not temporary)
+    except PeerRedirected as exc:
+        return _redirected(exc, {"available": True, "name": name, "reachable": False})
     except PluginUnavailable as exc:
         return _unavailable(exc)
     except Exception as exc:
@@ -150,6 +164,12 @@ def peer_card(name: str) -> dict:
             "findings": peers.card_findings(card)}
 
 
+def _redirected(exc, base: dict) -> dict:
+    """Structured 3xx result for a temporary address (status + Location host; never followed)."""
+    return {**base, "redirect": exc.payload(),
+            "error": {"kind": "redirected", "message": exc.message()}}
+
+
 @router.post("/discover")
 def discover(body: DiscoverBody) -> dict:
     try:
@@ -157,7 +177,11 @@ def discover(body: DiscoverBody) -> dict:
     except safety.UrlPolicyError as exc:
         raise HTTPException(status_code=400, detail=exc.detail)
     try:
-        card = peers.fetch_card(body.url, {}, 15)  # ad-hoc targets never carry credentials
+        from .peerhttp import PeerRedirected
+
+        card = peers.fetch_card(body.url, {}, 15, allow_redirects=False)  # ad-hoc: no credentials, no redirects
+    except PeerRedirected as exc:
+        return _redirected(exc, {"available": True, "url": body.url, "reachable": False})
     except PluginUnavailable as exc:
         return _unavailable(exc)
     except Exception as exc:
@@ -241,8 +265,17 @@ def rpc(body: RpcBody) -> dict:
     timeout = min(int(body.timeout), int(peer.get("timeout") or body.timeout))
     started = time.time()
     ts = state.iso_now()
+    temporary = peers.is_temporary(peer)
     try:
-        resp = tools._http_post_json(target_url, request_body, headers, max(1, timeout))
+        if temporary:
+            # Operator-entered address: 3xx answers come back structured, never followed.
+            resp = peerhttp.post_json(target_url, request_body, headers, max(1, timeout))
+        else:
+            resp = tools._http_post_json(target_url, request_body, headers, max(1, timeout))
+    except peerhttp.PeerRedirected as exc:
+        return _rpc_response_body(None, target_url, method, request_body, exc.status,
+                                  (time.time() - started) * 1000, ts,
+                                  redirect_payload=exc.payload(), redirect_message=exc.message())
     except PluginUnavailable as exc:
         return _unavailable(exc)
     except Exception as exc:

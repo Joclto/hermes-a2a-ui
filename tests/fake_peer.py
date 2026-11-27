@@ -11,6 +11,10 @@ tests ever touch. Behaviors are toggled per instance:
 - ``card_kind``: ``"ok"`` | ``"bad_json"`` | ``"malformed"`` (missing required fields)
 - ``state`` / ``reply``: the Task state and text a ``SendMessage`` returns
 - ``cancel_ok``: whether ``CancelTask`` succeeds (else a -32002 JSON-RPC error)
+- ``echo_auth``: append the received ``Authorization`` header to reply texts (blocking
+  and streaming) — the token-leak probe: a peer echoing credentials into content
+- ``redirect_to``: answer every route with a 3xx to this Location (GET: 302; POST:
+  ``post_redirect_status``, default 302) — the redirect-safety probe
 
 Every request is recorded in ``.requests`` (path, headers, parsed body) so tests can
 assert on what actually crossed the wire.
@@ -67,8 +71,16 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(bytes(body))
 
+    def _send_redirect(self, status: int, location: str) -> None:
+        self.send_response(status)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def do_GET(self):
         peer = self.peer
+        if peer.redirect_to:
+            return self._send_redirect(302, peer.redirect_to)
         path = self.path.split("?")[0].rstrip("/") or "/"
         if path in ("/.well-known/agent-card.json", "/.well-known/agent.json"):
             peer.requests.append({"path": path, "headers": dict(self.headers.items()), "body": None})
@@ -85,6 +97,8 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         peer = self.peer
+        if peer.redirect_to:
+            return self._send_redirect(peer.post_redirect_status, peer.redirect_to)
         if not self._authorized():
             return self._send_json(401, {"error": "unauthorized"})
         length = int(self.headers.get("Content-Length", 0) or 0)
@@ -128,7 +142,8 @@ class FakePeer:
     def __init__(self, *, token: str | None = None, streaming: bool = False, reply: str = "fake reply",
                  state: str = "TASK_STATE_COMPLETED", delay: float = 0.0, frame_delay: float = 0.0,
                  card_delay: float = 0.0, rpc_status: int | None = None, rpc_body: str = "ok",
-                 card_kind: str = "ok", cancel_ok: bool = True):
+                 card_kind: str = "ok", cancel_ok: bool = True, echo_auth: bool = False,
+                 redirect_to: str = "", post_redirect_status: int = 302):
         self.token = token
         self.streaming = streaming
         self.reply = reply
@@ -140,6 +155,9 @@ class FakePeer:
         self.rpc_body = rpc_body
         self.card_kind = card_kind
         self.cancel_ok = cancel_ok
+        self.echo_auth = echo_auth
+        self.redirect_to = redirect_to
+        self.post_redirect_status = post_redirect_status
         self.base_url = ""
         self.requests: list[dict] = []
         self._server: ThreadingHTTPServer | None = None
@@ -166,12 +184,17 @@ class FakePeer:
         self.stop()
 
     # -- JSON-RPC handlers ------------------------------------------------------
+    def _echo(self, handler) -> str:
+        if not self.echo_auth:
+            return ""
+        return f"\n(received auth: {handler.headers.get('Authorization', '')})"
+
     def _message_text(self, request: dict) -> str:
         message = (request.get("params") or {}).get("message") or {}
         return "".join(part.get("text", "") for part in message.get("parts", []) if isinstance(part, dict))
 
     def _task(self, request: dict, state: str | None = None, reply: str | None = None,
-              task_id: str = "task-fake-1") -> dict:
+              task_id: str = "task-fake-1", extra: str = "") -> dict:
         message = (request.get("params") or {}).get("message") or {}
         context_id = message.get("contextId", "ctx-fake")
         state = state or self.state
@@ -180,14 +203,14 @@ class FakePeer:
                       "status": {"state": state, "timestamp": "2026-01-01T00:00:00.000Z"}}
         if reply and state in ("TASK_STATE_COMPLETED", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_WORKING"):
             task["status"]["message"] = {"role": "ROLE_AGENT", "contextId": context_id, "messageId": "m-fake-1",
-                                         "parts": [{"text": reply, "mediaType": "text/plain"}]}
+                                         "parts": [{"text": reply + extra, "mediaType": "text/plain"}]}
         if state == "TASK_STATE_COMPLETED" and reply:
             task["artifacts"] = [{"artifactId": "artifact-fake-1",
-                                  "parts": [{"text": reply, "mediaType": "text/plain"}]}]
+                                  "parts": [{"text": reply + extra, "mediaType": "text/plain"}]}]
         return task
 
     def _rpc_send(self, handler, request: dict) -> None:
-        task = self._task(request)
+        task = self._task(request, extra=self._echo(handler))
         handler._send_json(200, {"jsonrpc": "2.0", "id": request.get("id"), "result": {"task": task}})
 
     def _rpc_stream(self, handler, request: dict) -> None:
@@ -208,7 +231,8 @@ class FakePeer:
                                                        "parts": [{"text": "working on it", "mediaType": "text/plain"}]}}}})
         frame({"artifactUpdate": {"taskId": task["id"], "contextId": task["contextId"],
                                   "artifact": {"artifactId": "artifact-fake-1",
-                                               "parts": [{"text": self.reply, "mediaType": "text/plain"}]}}})
+                                               "parts": [{"text": self.reply + self._echo(handler),
+                                                          "mediaType": "text/plain"}]}}})
         frame({"statusUpdate": {"taskId": task["id"], "contextId": task["contextId"],
                                 "status": {"state": self.state, "timestamp": ""}}})
         frames.append(": done\n\n")
