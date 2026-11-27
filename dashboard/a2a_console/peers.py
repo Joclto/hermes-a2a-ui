@@ -1,0 +1,262 @@
+"""Peer-facing endpoints: configured peers, Agent Card fetching/summarizing, and the
+lightweight v1.0 card conformance check.
+
+All peer-supplied content (cards, error bodies) is treated as untrusted data and placed
+verbatim into JSON fields — never rendered, reinterpreted, or spliced into HTML.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import socket
+import time
+import urllib.error
+import urllib.parse
+from typing import Any, Optional
+
+log = logging.getLogger(__name__)
+
+# Serial probing budget for ``GET /peers?probe=1`` (seconds).
+PROBE_BUDGET_DEFAULT = 15.0
+# One-off card fetch timeout cap for panel actions (peers may configure their own, larger).
+_CARD_TIMEOUT_CAP = 30
+
+
+def probe_budget() -> float:
+    import os
+
+    try:
+        return max(1.0, float(os.getenv("A2A_CONSOLE_PROBE_BUDGET", "") or PROBE_BUDGET_DEFAULT))
+    except (TypeError, ValueError):
+        return PROBE_BUDGET_DEFAULT
+
+
+def configured_peer_entries() -> dict[str, dict]:
+    """``a2a_agents`` from config, via the built-in tools' reader (never parsed here)."""
+    from . import a2a_attr, a2a_module
+
+    tools = a2a_module("tools")
+    reader = a2a_attr(tools, "_configured_peers")
+    entries = reader() or {}
+    return entries if isinstance(entries, dict) else {}
+
+
+def peer_label_for_url(url: str) -> str:
+    """A stable, token-free label for a URL-called peer (used in audit/persist records)."""
+    try:
+        parsed = urllib.parse.urlsplit(url or "")
+        host = parsed.hostname or "unknown-host"
+        port = f":{parsed.port}" if parsed.port else ""
+        return f"{host}{port}"
+    except ValueError:
+        return "unknown-target"
+
+
+def resolve_peer_ref(peer_ref: str) -> dict:
+    """Name -> configured peer dict (via the built-in resolver); URL -> a token-less peer.
+
+    Raises :class:`PluginUnavailable` if the built-in plugin is missing and ``KeyError``
+    for an unknown peer name; both are the caller's business.
+    """
+    from . import a2a_attr, a2a_module
+    from .safety import UrlPolicyError, guard_temporary_url
+
+    ref = (peer_ref or "").strip()
+    if not ref:
+        raise KeyError("peer")
+    if ref.startswith(("http://", "https://")):
+        guard_temporary_url(ref)
+        return {"url": ref, "auth": {}, "timeout": 120, "capabilities": [], "source": "url"}
+    tools = a2a_module("tools")
+    resolver = a2a_attr(tools, "_resolve_peer")
+    peer = resolver(ref)
+    if not peer or not peer.get("url"):
+        raise KeyError(ref)
+    peer = dict(peer)
+    peer["source"] = "config"
+    return peer
+
+
+def error_kind(exc: Exception) -> tuple[str, str]:
+    """(kind, token-free message) for a failed peer contact."""
+    if isinstance(exc, urllib.error.HTTPError):
+        code = exc.code
+        if code in (401, 403):
+            return "auth", f"HTTP {code} — the peer rejected our credentials"
+        if code == 429:
+            return "rate_limited", "HTTP 429 — rate limited by the peer"
+        return "http", f"HTTP {code}"
+    if isinstance(exc, urllib.error.URLError):
+        reason = getattr(exc, "reason", None)
+        if isinstance(reason, (socket.timeout, TimeoutError)) or "timed out" in str(reason or "").lower():
+            return "timeout", "request timed out"
+        return "network", f"connection failed ({exc.__class__.__name__})"
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "timeout", "request timed out"
+    from .safety import UrlPolicyError
+
+    if isinstance(exc, UrlPolicyError):
+        return "policy_refused", exc.detail
+    if isinstance(exc, ValueError):  # covers json.JSONDecodeError and the built-in peer-error ValueError
+        return "bad_response", f"peer returned an error or unreadable response ({exc.__class__.__name__})"
+    return "error", exc.__class__.__name__
+
+
+def fetch_card(url: str, headers: dict, timeout: float) -> dict:
+    """Agent Card via the built-in fetcher (v1.0 path with the v0.2 alias fallback)."""
+    from . import a2a_attr, a2a_module
+
+    tools = a2a_module("tools")
+    fetcher = a2a_attr(tools, "_fetch_card")
+    return fetcher(url, headers or {}, max(1, min(int(timeout), _CARD_TIMEOUT_CAP)))
+
+
+def card_summary(url: str, card: Any) -> dict:
+    """Human-readable summary of a (possibly malformed) card. Peer data passes through
+    verbatim into JSON fields."""
+    if not isinstance(card, dict):
+        return {"available": False}
+    interfaces = [
+        {
+            "protocol_binding": iface.get("protocolBinding"),
+            "url": iface.get("url"),
+            "protocol_version": iface.get("protocolVersion"),
+        }
+        for iface in card.get("supportedInterfaces", []) or []
+        if isinstance(iface, dict)
+    ]
+    capabilities = card.get("capabilities", {}) or {}
+    skills = card.get("skills", []) or []
+    return {
+        "available": True,
+        "name": card.get("name"),
+        "description": card.get("description"),
+        "protocol_version": card.get("protocolVersion"),
+        "interfaces": interfaces,
+        "rpc_url": rpc_url_for(url, card),
+        "streaming": bool(capabilities.get("streaming")),
+        "push_notifications": bool(capabilities.get("pushNotifications")),
+        "auth_declared": bool(card.get("security")),
+        "skill_count": len(skills) if isinstance(skills, list) else 0,
+        "skills": [s.get("name", s.get("id", "?")) for s in skills[:20]] if isinstance(skills, list) else [],
+    }
+
+
+def rpc_url_for(base_url: str, card: Any) -> str:
+    """JSONRPC interface address via the built-in selector (card interface > card url > base)."""
+    try:
+        from . import a2a_attr, a2a_module
+
+        tools = a2a_module("tools")
+        return str(a2a_attr(tools, "_rpc_url")(base_url, card))
+    except Exception:
+        return (base_url or "").rstrip("/")
+
+
+def card_findings(card: Any) -> list[dict]:
+    """Lightweight v1.0 conformance conclusions (not a full validator)."""
+    findings: list[dict] = []
+
+    def add(code: str, severity: str, message: str) -> None:
+        findings.append({"code": code, "severity": severity, "message": message})
+
+    if not isinstance(card, dict):
+        add("card-not-an-object", "error", "card is not a JSON object")
+        return findings
+    if not str(card.get("name") or "").strip():
+        add("name-missing", "error", "v1.0 requires a non-empty name")
+    if not str(card.get("description") or "").strip():
+        add("description-missing", "warning", "v1.0 expects a description")
+    version = str(card.get("protocolVersion") or "").strip()
+    if not version:
+        add("protocol-version-missing", "warning", "no protocolVersion on the card (pre-1.0 style)")
+    elif version not in ("1.0", "1.0.0"):
+        add("protocol-version", "warning", f"protocolVersion {version!r} is not 1.0")
+    interfaces = card.get("supportedInterfaces")
+    if not isinstance(interfaces, list) or not interfaces:
+        add("interfaces-missing", "warning",
+            "no supportedInterfaces array — JSONRPC clients will fall back to the card url")
+    else:
+        jsonrpc = [i for i in interfaces if isinstance(i, dict) and i.get("protocolBinding") == "JSONRPC"]
+        if not jsonrpc:
+            add("no-jsonrpc-interface", "warning", "no interface declares protocolBinding JSONRPC")
+        for iface in interfaces:
+            if isinstance(iface, dict) and iface.get("protocolBinding") == "JSONRPC":
+                url_value = str(iface.get("url") or "")
+                scheme = urllib.parse.urlsplit(url_value).scheme.lower()
+                if scheme not in ("http", "https"):
+                    add("interface-url", "warning",
+                        "JSONRPC interface url is not an http(s) URL")
+                break
+    top_url = str(card.get("url") or "")
+    if top_url:
+        scheme = urllib.parse.urlsplit(top_url).scheme.lower()
+        if scheme not in ("http", "https"):
+            add("url-scheme", "warning", "card url is not an http(s) URL")
+    skills = card.get("skills")
+    if skills is not None and not isinstance(skills, list):
+        add("skills-type", "warning", "skills is not an array")
+    capabilities = card.get("capabilities")
+    if capabilities is not None and not isinstance(capabilities, dict):
+        add("capabilities-type", "warning", "capabilities is not an object")
+    return findings
+
+
+def peer_probe(name: str, entry: dict, remaining_seconds: float) -> dict:
+    """One peer probe: card fetch with the peer's own credentials, bounded by the budget."""
+    headers_dict = {}
+    try:
+        from . import a2a_attr, a2a_module
+
+        tools = a2a_module("tools")
+        auth_header = a2a_attr(tools, "_auth_header")
+        headers_dict = auth_header(entry.get("auth") or {})
+    except Exception:
+        pass  # probe without credentials rather than fail the listing
+    url = str(entry.get("url") or "")
+    timeout = max(1, min(int(entry.get("timeout") or 30), _CARD_TIMEOUT_CAP, max(1.0, remaining_seconds)))
+    started = time.time()
+    out: dict[str, Any] = {"name": name, "url": url, "reachable": False, "latency_ms": None}
+    try:
+        card = fetch_card(url, headers_dict, timeout)
+        out["reachable"] = True
+        out["latency_ms"] = round((time.time() - started) * 1000, 1)
+        out["protocol"] = card.get("protocolVersion") if isinstance(card, dict) else None
+        out["agent_name"] = card.get("name") if isinstance(card, dict) else None
+        out["findings"] = card_findings(card)
+    except Exception as exc:  # noqa: BLE001 - any failure is a probe result, not a crash
+        kind, message = error_kind(exc)
+        out["error"] = {"kind": kind, "message": message}
+    return out
+
+
+def list_peers(probe: bool) -> dict:
+    entries = configured_peer_entries()
+    peers: list[dict] = []
+    for name, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        auth = entry.get("auth") or {}
+        peers.append({
+            "name": name,
+            "url": entry.get("url", ""),
+            "auth_type": auth.get("type") if isinstance(auth, dict) else None,
+            "auth_configured": bool(isinstance(auth, dict) and auth.get("token")),
+            "timeout": entry.get("timeout"),
+            "capabilities": entry.get("capabilities", []) or [],
+        })
+    payload: dict[str, Any] = {"available": True, "count": len(peers), "peers": peers}
+    if not probe:
+        return payload
+    deadline = time.time() + probe_budget()
+    probed = []
+    for peer in peers:  # serial by design; the budget bounds the whole sweep
+        if time.time() >= deadline:
+            probed.append({"name": peer["name"], "reachable": False,
+                           "error": {"kind": "budget_exhausted", "message": "probe budget exhausted"}})
+            continue
+        entry = entries.get(peer["name"]) or {}
+        probed.append(peer_probe(peer["name"], entry, deadline - time.time()))
+    payload["probes"] = probed
+    return payload
