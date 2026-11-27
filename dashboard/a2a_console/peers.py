@@ -203,7 +203,9 @@ def rpc_url_for(base_url: str, card: Any) -> str:
 
 
 def card_findings(card: Any) -> list[dict]:
-    """Lightweight v1.0 conformance conclusions (not a full validator)."""
+    """Lightweight v1.0 conformance conclusions (not a full validator). Severity is
+    ``error`` / ``warning`` / ``info``; ``info`` marks honest observations that are not
+    defects (e.g. a version declared only on the interfaces)."""
     findings: list[dict] = []
 
     def add(code: str, severity: str, message: str) -> None:
@@ -217,10 +219,17 @@ def card_findings(card: Any) -> list[dict]:
     if not str(card.get("description") or "").strip():
         add("description-missing", "warning", "v1.0 expects a description")
     version = str(card.get("protocolVersion") or "").strip()
-    if not version:
+    if version:
+        if version not in ("1.0", "1.0.0"):
+            add("protocol-version", "warning", f"protocolVersion {version!r} is not 1.0")
+    elif interface_versions := _interface_protocol_versions(card, jsonrpc_only=False):
+        # v1.0 peers may declare the version only on supportedInterfaces — legal, so this
+        # stays informational; it is a warning only when nowhere on the card names one.
+        add("protocol-version-interface-only", "info",
+            "protocolVersion declared only on supportedInterfaces ("
+            + ", ".join(interface_versions) + ") — valid v1.0 layout")
+    else:
         add("protocol-version-missing", "warning", "no protocolVersion on the card (pre-1.0 style)")
-    elif version not in ("1.0", "1.0.0"):
-        add("protocol-version", "warning", f"protocolVersion {version!r} is not 1.0")
     interfaces = card.get("supportedInterfaces")
     if not isinstance(interfaces, list) or not interfaces:
         add("interfaces-missing", "warning",

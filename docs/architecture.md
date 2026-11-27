@@ -101,6 +101,25 @@ A missing built-in plugin gets **200** with `available: false` — never a 500.
 | `GET /audit?limit=&direction=&peer=` | Tail of `a2a_audit.jsonl` (default 200, max 1000), corrupt lines skipped, exact-match filters on `direction`/`peer` |
 | `WS /events` (optional) | Pushes `task.update` / `traffic.new` frames + a `hello` frame. Primary channel is `hermes_cli.plugin_events.broadcast_plugin_event('a2a-console', ...)`; this socket is the dashboard-side accelerator. REST polling is always the fallback |
 
+### Card conformance check (shared by probe / peer card / discover / local card)
+
+`peers.card_findings` is a lightweight v1.0 conformance pass, not a full validator.
+Findings carry `code`, `severity` (`error` / `warning` / `info`) and `message`:
+
+- **Protocol version.** A top-level `protocolVersion` outside `1.0`/`1.0.0` is a
+  `warning` (`protocol-version`). When the top level names no version but the
+  `supportedInterfaces` entries do — the layout real v1.0 peers ship — that is *legal*
+  and yields at most one `info` note (`protocol-version-interface-only`), never a
+  warning. Only a card with no version at the top level **and** on no interface gets
+  the `protocol-version-missing` warning.
+- **Protocol version read-back.** The same fallback (`peers.protocol_version_of`) feeds
+  `summary.protocol_version` and the probe's `protocol`: top level first, else the
+  JSONRPC interfaces' versions (all distinct values as a list when they disagree), else
+  `null`.
+- **Structure.** Missing `name` is an `error`; missing `description`, a missing/empty
+  `supportedInterfaces` array, no JSONRPC binding, non-http(s) interface/card URLs, and
+  mistyped `skills` / `capabilities` are `warnings`.
+
 ## Message-send semantics (parity with the built-in tools)
 
 `POST /call` mirrors `tools._send_task` step for step: fetch card (best-effort, to pick

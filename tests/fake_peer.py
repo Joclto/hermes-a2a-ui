@@ -9,6 +9,7 @@ tests ever touch. Behaviors are toggled per instance:
 - ``rpc_status``: answer every POST with a raw HTTP status (401 / 429)
 - ``rpc_body``: ``"ok"`` | ``"bad_json"`` | ``"rpc_error"`` | ``"echo_auth_error"``
 - ``card_kind``: ``"ok"`` | ``"bad_json"`` | ``"malformed"`` (missing required fields)
+  | ``"observed"`` (legal v1.0 card with the version only on its interfaces)
 - ``state`` / ``reply``: the Task state and text a ``SendMessage`` returns
 - ``cancel_ok``: whether ``CancelTask`` succeeds (else a -32002 JSON-RPC error)
 - ``echo_auth``: append the received ``Authorization`` header to reply texts (blocking
@@ -26,6 +27,31 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def observed_v10_card(base_url: str) -> dict:
+    """A legal v1.0 card in the layout real peers ship: no top-level ``protocolVersion`` —
+    the version is declared on ``supportedInterfaces`` entries only. Addresses stay
+    loopback / document-reserved."""
+    return {
+        "name": "example-agent",
+        "description": "peer agent card (field-observed shape fixture)",
+        "url": base_url + "/",
+        "provider": {"organization": "Example Org", "url": "https://example.com"},
+        "version": "0.9.2",
+        "capabilities": {"streaming": True, "pushNotifications": False,
+                         "stateTransitionHistory": False},
+        "security": ["none"],
+        "securitySchemes": {"none": {"type": "noAuth"}},
+        "defaultInputModes": ["text/plain"], "defaultOutputModes": ["text/plain"],
+        "skills": [
+            {"id": "chat", "name": "chat", "description": "answer questions", "tags": ["chat"]},
+            {"id": "research", "name": "research", "description": "look things up", "tags": ["research"]},
+        ],
+        "supportedInterfaces": [
+            {"protocolBinding": "JSONRPC", "url": base_url + "/", "protocolVersion": "1.0"},
+        ],
+    }
 
 
 def make_card(base_url: str, *, streaming: bool = False, name: str = "fake-agent",
@@ -92,6 +118,8 @@ class _Handler(BaseHTTPRequestHandler):
                 return self._send_json(200, b"{not json at all")
             if peer.card_kind == "malformed":
                 return self._send_json(200, make_card(peer.base_url, missing=("name", "description")))
+            if peer.card_kind == "observed":
+                return self._send_json(200, observed_v10_card(peer.base_url))
             return self._send_json(200, make_card(peer.base_url, streaming=peer.streaming))
         self._send_json(404, {"error": "not found"})
 

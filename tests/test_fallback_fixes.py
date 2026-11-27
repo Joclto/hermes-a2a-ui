@@ -130,3 +130,47 @@ def test_summary_protocol_version_null_without_any_version():
                 {"protocolBinding": "JSONRPC", "url": "http://localhost:9900/"}]}
     assert peers.card_summary("http://localhost:9900", card)["protocol_version"] is None
 
+
+# --- C: v1.0 card validation false positive -----------------------------------------
+
+def test_observed_v10_card_has_no_warnings(console, peer_config):
+    """The field-observed legal v1.0 card (version declared only on its interfaces)
+    must produce zero warnings/errors over HTTP — at most one info note."""
+    with FakePeer(card_kind="observed") as peer:
+        peer_config["a2a_agents"]["alpha"]["url"] = peer.base_url
+        payload = console.client.get("/peers/alpha/card").json()
+        findings = payload["findings"]
+        assert not any(f["severity"] in ("warning", "error") for f in findings), findings
+        assert [(f["code"], f["severity"]) for f in findings] == \
+            [("protocol-version-interface-only", "info")]
+
+
+def test_card_findings_version_rules():
+    from a2a_console import peers
+    from fake_peer import observed_v10_card
+
+    base = {"name": "example-agent", "description": "d", "url": "http://localhost:9900/",
+            "skills": [], "capabilities": {}}
+
+    def codes(card):
+        return [(f["code"], f["severity"]) for f in peers.card_findings(card)]
+
+    version_codes = ("protocol-version", "protocol-version-missing", "protocol-version-interface-only")
+
+    # top-level declared: no version findings at all
+    assert not [c for c in codes({**base, "protocolVersion": "1.0"}) if c[0] in version_codes]
+    # top-level wrong: still a warning
+    assert ("protocol-version", "warning") in codes({**base, "protocolVersion": "0.3"})
+    # interface-only (the observed v1.0 layout): exactly one info, zero warnings
+    assert codes(observed_v10_card("http://localhost:9900")) == \
+        [("protocol-version-interface-only", "info")]
+    # interface on a non-JSONRPC binding also counts as "declared" for the missing check
+    grpc_only = {**base, "supportedInterfaces": [
+        {"protocolBinding": "GRPC", "url": "http://localhost:9900/grpc", "protocolVersion": "1.0"}]}
+    assert ("protocol-version-interface-only", "info") in codes(grpc_only)
+    # declared nowhere: warning comes back
+    assert ("protocol-version-missing", "warning") in codes({
+        **base, "supportedInterfaces": [
+            {"protocolBinding": "JSONRPC", "url": "http://localhost:9900/"}]})
+    assert ("protocol-version-missing", "warning") in codes(base)
+
