@@ -25,10 +25,19 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD_DIR = REPO_ROOT / "dashboard"
-HERMES_REPO = os.environ.get("HERMES_AGENT_REPO") or ""
 
-# Tests always run against the real Hermes core (PYTHONPATH per scripts/test.ps1); add it
-# defensively too so a bare `pytest` from an IDE still isolates correctly.
+# Tests always run against the real Hermes core. The checkout path comes from the
+# environment (HERMES_AGENT_REPO, or an existing PYTHONPATH entry) — never hard-coded,
+# so no machine-specific path is committed. PYTHONPATH is the canonical way (see
+# scripts/test.ps1); insert it defensively too so a bare `pytest` still works.
+HERMES_REPO = os.environ.get("HERMES_AGENT_REPO") or ""
+if not HERMES_REPO:
+    _candidate = next((p for p in sys.path if (Path(p) / "hermes_constants.py").is_file()), "")
+    if not _candidate:
+        raise RuntimeError(
+            "Hermes checkout not found: set HERMES_AGENT_REPO (or put the hermes-agent "
+            "checkout on PYTHONPATH, as scripts/test.ps1 does)")
+    HERMES_REPO = _candidate
 if HERMES_REPO not in sys.path:
     sys.path.insert(0, HERMES_REPO)
 
