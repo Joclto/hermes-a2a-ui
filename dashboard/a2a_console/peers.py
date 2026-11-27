@@ -149,7 +149,7 @@ def card_summary(url: str, card: Any) -> dict:
         "available": True,
         "name": card.get("name"),
         "description": card.get("description"),
-        "protocol_version": card.get("protocolVersion"),
+        "protocol_version": protocol_version_of(card),
         "interfaces": interfaces,
         "rpc_url": rpc_url_for(url, card),
         "streaming": bool(capabilities.get("streaming")),
@@ -158,6 +158,37 @@ def card_summary(url: str, card: Any) -> dict:
         "skill_count": len(skills) if isinstance(skills, list) else 0,
         "skills": [s.get("name", s.get("id", "?")) for s in skills[:20]] if isinstance(skills, list) else [],
     }
+
+
+def _interface_protocol_versions(card: Any, *, jsonrpc_only: bool) -> list[str]:
+    """Ordered distinct protocolVersion values declared on supportedInterfaces entries."""
+    versions: list[str] = []
+    if not isinstance(card, dict):
+        return versions
+    for iface in card.get("supportedInterfaces") or []:
+        if not isinstance(iface, dict):
+            continue
+        if jsonrpc_only and iface.get("protocolBinding") != "JSONRPC":
+            continue
+        value = str(iface.get("protocolVersion") or "").strip()
+        if value and value not in versions:
+            versions.append(value)
+    return versions
+
+
+def protocol_version_of(card: Any) -> "str | list[str] | None":
+    """The card's protocol version, per the v1.0 layout real peers use: the top-level
+    ``protocolVersion`` wins; otherwise the JSONRPC interfaces' ``protocolVersion``
+    (all distinct values as a list when they disagree); ``None`` when declared nowhere."""
+    if not isinstance(card, dict):
+        return None
+    top = str(card.get("protocolVersion") or "").strip()
+    if top:
+        return top
+    versions = _interface_protocol_versions(card, jsonrpc_only=True)
+    if not versions:
+        return None
+    return versions[0] if len(versions) == 1 else list(versions)
 
 
 def rpc_url_for(base_url: str, card: Any) -> str:
@@ -239,7 +270,7 @@ def peer_probe(name: str, entry: dict, remaining_seconds: float) -> dict:
         card = fetch_card(url, headers_dict, timeout)
         out["reachable"] = True
         out["latency_ms"] = round((time.time() - started) * 1000, 1)
-        out["protocol"] = card.get("protocolVersion") if isinstance(card, dict) else None
+        out["protocol"] = protocol_version_of(card)
         out["agent_name"] = card.get("name") if isinstance(card, dict) else None
         out["findings"] = card_findings(card)
     except Exception as exc:  # noqa: BLE001 - any failure is a probe result, not a crash

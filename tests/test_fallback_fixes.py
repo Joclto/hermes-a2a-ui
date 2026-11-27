@@ -84,3 +84,49 @@ def test_local_card_via_env_port(console, monkeypatch):
         assert payload["url"] == f"http://127.0.0.1:{port}/.well-known/agent-card.json"
         assert payload["card"]["name"] == "fake-agent"
         assert not any(f["severity"] == "warning" for f in payload["findings"])
+
+
+# --- B: protocol version resolution -------------------------------------------------
+
+def test_protocol_version_resolution_rules():
+    from a2a_console import peers
+
+    # top-level wins even when interfaces also declare one
+    assert peers.protocol_version_of({"protocolVersion": "1.0"}) == "1.0"
+    # no top-level: the JSONRPC interfaces' version
+    iface_card = {"supportedInterfaces": [
+        {"protocolBinding": "JSONRPC", "url": "http://localhost:9900/", "protocolVersion": "1.0"}]}
+    assert peers.protocol_version_of(iface_card) == "1.0"
+    # disagreeing JSONRPC interfaces: all listed, non-JSONRPC ignored
+    mixed = {"supportedInterfaces": [
+        {"protocolBinding": "JSONRPC", "url": "http://localhost:9900/", "protocolVersion": "1.0"},
+        {"protocolBinding": "JSONRPC", "url": "http://localhost:9900/legacy", "protocolVersion": "0.2"},
+        {"protocolBinding": "GRPC", "url": "http://localhost:9900/grpc", "protocolVersion": "9.9"}]}
+    assert peers.protocol_version_of(mixed) == ["1.0", "0.2"]
+    # declared nowhere
+    assert peers.protocol_version_of({}) is None
+    assert peers.protocol_version_of({"supportedInterfaces": [
+        {"protocolBinding": "JSONRPC", "url": "http://localhost:9900/"}]}) is None
+    assert peers.protocol_version_of("not a card") is None
+
+
+def test_peer_fields_use_interface_fallback(console, peer_config):
+    """The field-observed v1.0 layout (no top-level protocolVersion) must surface a
+    version in both the probe result and the card summary."""
+    with FakePeer(card_kind="observed") as peer:
+        peer_config["a2a_agents"]["alpha"]["url"] = peer.base_url
+        probe = console.client.get("/peers?probe=1").json()["probes"][0]
+        assert probe["protocol"] == "1.0"
+        summary = console.client.get("/peers/alpha/card").json()["summary"]
+        assert summary["protocol_version"] == "1.0"
+        assert summary["interfaces"][0]["protocol_version"] == "1.0"
+
+
+def test_summary_protocol_version_null_without_any_version():
+    from a2a_console import peers
+
+    card = {"name": "example-agent", "description": "d", "url": "http://localhost:9900/",
+            "supportedInterfaces": [
+                {"protocolBinding": "JSONRPC", "url": "http://localhost:9900/"}]}
+    assert peers.card_summary("http://localhost:9900", card)["protocol_version"] is None
+
