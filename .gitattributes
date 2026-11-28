@@ -1,0 +1,5 @@
+# 仓库内一律 LF；检出与导出（git archive）也保持 LF，
+# 这样已安装副本与桌面端副本按内容比较时不会因换行符不同而判定为过期。
+* text=auto eol=lf
+# PowerShell 脚本在 Windows 上保持 CRLF。
+*.ps1 text eol=crlf

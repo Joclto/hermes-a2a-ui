@@ -41,7 +41,7 @@ def test_probe_auth_error_and_budget(console, peer_config, monkeypatch):
     with FakePeer(token="a-completely-different-token-42") as guarded, FakePeer(card_delay=1.6) as slow:
         _set(peer_config, "alpha", slow.base_url)
         _set(peer_config, "beta", guarded.base_url)
-        monkeypatch.setenv("A2A_CONSOLE_PROBE_BUDGET", "1")
+        monkeypatch.setenv("HERMES_A2A_UI_PROBE_BUDGET", "1")
         payload = console.client.get("/peers?probe=1").json()
         probes = {p["name"]: p for p in payload["probes"]}
         assert probes["beta"]["reachable"] is False

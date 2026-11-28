@@ -5,7 +5,7 @@
 # top-level dirs) and `hermes plugins enable` is refused. Guarded by a test.
 
 [project]
-name = "a2a-console"
+name = "hermes-a2a-ui"
 version = "0.1.0"
 description = "A2A Console — a Hermes plugin dashboard for the built-in A2A platform (peers, calls, tasks, conversations, audit)."
 readme = "README.md"
@@ -21,7 +21,7 @@ dependencies = []
 dev = ["pytest"]
 
 [project.urls]
-Documentation = "https://example.com/a2a-console/docs"
+Documentation = "https://example.com/hermes-a2a-ui/docs"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

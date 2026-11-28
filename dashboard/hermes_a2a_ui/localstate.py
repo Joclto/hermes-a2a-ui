@@ -347,7 +347,7 @@ def cancel_inbound_task(task_id: str) -> dict:
             else:
                 adapter._resolve_task(task_id, state_canceled, "")
         except Exception:
-            log.debug("a2a-console: inbound cancel helper %s unavailable", helper, exc_info=True)
+            log.debug("hermes-a2a-ui: inbound cancel helper %s unavailable", helper, exc_info=True)
     fresh = adapter.tasks.get(task_id) or rec
     return {"canceled": True, "task": _task_view(adapter, fresh)}
 
@@ -456,7 +456,7 @@ def conversations_list() -> dict:
             "last_ts": entries[-1].get("ts"),
             "direction": audit_rec.get("direction") if audit_rec.get("direction") in ("inbound", "outbound") else None,
             "peer": audit_rec.get("peer") or None,
-            "origin": "panel" if first_input.startswith("a2a-console:") else None,
+            "origin": "panel" if first_input.startswith("hermes-a2a-ui:") else None,
         })
     items.sort(key=lambda item: (item.get("last_ts") or 0), reverse=True)
     return {"available": True, "count": len(items), "conversations": items}

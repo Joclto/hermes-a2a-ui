@@ -1,4 +1,4 @@
-"""Route assembly for the a2a-console backend (mounted at ``/api/plugins/a2a-console/``).
+"""Route assembly for the hermes-a2a-ui backend (mounted at ``/api/plugins/hermes-a2a-ui/``).
 
 Conventions:
 
@@ -400,7 +400,7 @@ async def events(ws: WebSocket) -> None:
     except (WebSocketDisconnect, RuntimeError):
         pass
     except Exception:
-        log.debug("a2a-console: /events client failed", exc_info=True)
+        log.debug("hermes-a2a-ui: /events client failed", exc_info=True)
     finally:
         state.hub.unsubscribe(handle)
         try:

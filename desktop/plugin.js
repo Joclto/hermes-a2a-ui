@@ -1,4 +1,4 @@
-// A2A Console — the desktop half of the a2a-console plugin.
+// A2A Console — the desktop half of the hermes-a2a-ui plugin.
 //
 // A single disk-plugin ESM file for the Hermes desktop app: one full page at
 // /a2a (sidebar row + command palette entry) with six tabs over the plugin's
@@ -50,7 +50,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 
 const VERSION = '0.1.0'
-const PLUGIN_ID = 'a2a-console'
+const PLUGIN_ID = 'hermes-a2a-ui'
 const PLUGIN_NAME = 'A2A Console'
 const PLUGIN_ROUTE = '/a2a'
 
@@ -101,7 +101,7 @@ export const bundles = {
     retry: 'Retry',
     backendUnavailable: 'The A2A console backend is not mounted',
     backendReason: 'Reason',
-    backendStep1: '1. Add "a2a-console" to plugins.enabled in config.yaml.',
+    backendStep1: '1. Add "hermes-a2a-ui" to plugins.enabled in config.yaml.',
     backendStep2: '2. Restart the gateway so the routes mount.',
     statusInbound: 'Inbound',
     enabled: 'enabled',
@@ -244,7 +244,7 @@ export const bundles = {
     retry: '重试',
     backendUnavailable: 'A2A 控制台后端未挂载',
     backendReason: '原因',
-    backendStep1: '1. 在 config.yaml 的 plugins.enabled 里加入 "a2a-console"。',
+    backendStep1: '1. 在 config.yaml 的 plugins.enabled 里加入 "hermes-a2a-ui"。',
     backendStep2: '2. 重启网关，让路由挂载生效。',
     statusInbound: '入站',
     enabled: '已启用',
@@ -1741,11 +1741,11 @@ export default {
 
     // Live events: streaming exchange updates and new traffic records refresh
     // the matching queries. REST polling (see ConversationsTab) stays the fallback.
-    ctx.onEvent('plugin.a2a-console.task.update', () => {
+    ctx.onEvent('plugin.hermes-a2a-ui.task.update', () => {
       queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'exchange'] })
       queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'conversations'] })
     })
-    ctx.onEvent('plugin.a2a-console.traffic.new', () => {
+    ctx.onEvent('plugin.hermes-a2a-ui.traffic.new', () => {
       queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'traffic'] })
     })
   }

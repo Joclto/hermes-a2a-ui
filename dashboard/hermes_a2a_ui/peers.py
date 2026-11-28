@@ -27,7 +27,7 @@ def probe_budget() -> float:
     import os
 
     try:
-        return max(1.0, float(os.getenv("A2A_CONSOLE_PROBE_BUDGET", "") or PROBE_BUDGET_DEFAULT))
+        return max(1.0, float(os.getenv("HERMES_A2A_UI_PROBE_BUDGET", "") or PROBE_BUDGET_DEFAULT))
     except (TypeError, ValueError):
         return PROBE_BUDGET_DEFAULT
 
@@ -55,7 +55,7 @@ def peer_label_for_url(url: str) -> str:
 
 def is_temporary(peer: dict) -> bool:
     """True for operator-entered URL targets (``resolve_peer_ref``'s url form). These get
-    the stricter no-redirect HTTP behavior (``a2a_console.peerhttp``); configured peers
+    the stricter no-redirect HTTP behavior (``hermes_a2a_ui.peerhttp``); configured peers
     keep the built-in tools' behavior."""
     return str(peer.get("source") or "") == "url"
 
@@ -116,7 +116,7 @@ def error_kind(exc: Exception) -> tuple[str, str]:
 def fetch_card(url: str, headers: dict, timeout: float, allow_redirects: bool = True) -> dict:
     """Agent Card via the built-in fetcher (v1.0 path with the v0.2 alias fallback).
     Temporary addresses must pass ``allow_redirects=False``: the fetch then runs through
-    the module-local no-redirect twin in :mod:`a2a_console.peerhttp`."""
+    the module-local no-redirect twin in :mod:`hermes_a2a_ui.peerhttp`."""
     capped = max(1, min(int(timeout), _CARD_TIMEOUT_CAP))
     if not allow_redirects:
         from . import peerhttp

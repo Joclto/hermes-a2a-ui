@@ -89,7 +89,7 @@ def console_module():
     """Import dashboard/plugin_api.py exactly like the dashboard does (by file path)."""
     global _console_module
     if _console_module is None:
-        spec = importlib.util.spec_from_file_location("a2a_console_plugin_api", DASHBOARD_DIR / "plugin_api.py")
+        spec = importlib.util.spec_from_file_location("hermes_a2a_ui_plugin_api", DASHBOARD_DIR / "plugin_api.py")
         assert spec and spec.loader
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
@@ -130,7 +130,7 @@ def console(isolated_hermes_home):
     module = console_module()
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from a2a_console import state
+    from hermes_a2a_ui import state
 
     app = FastAPI()
     app.include_router(module.router)

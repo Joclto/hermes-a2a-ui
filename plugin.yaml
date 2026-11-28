@@ -1,5 +1,5 @@
 manifest_version: 1
-name: a2a-console
+name: hermes-a2a-ui
 label: A2A Console
 version: 0.1.0
 description: >

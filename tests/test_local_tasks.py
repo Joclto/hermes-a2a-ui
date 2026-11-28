@@ -32,7 +32,7 @@ def test_local_card_platform_disabled(console):
 
 
 def test_local_card_over_loopback(console, peer_config, monkeypatch):
-    from a2a_console import localstate
+    from hermes_a2a_ui import localstate
 
     with FakePeer() as peer:
         port = int(peer.base_url.rsplit(":", 1)[1])
@@ -59,7 +59,7 @@ def test_tasks_unavailable_without_adapter(console):
 
 
 def _stub_adapter(monkeypatch):
-    from a2a_console import localstate
+    from hermes_a2a_ui import localstate
     from plugins.platforms.a2a import protocol as a2a_protocol
 
     store = a2a_protocol.TaskStore()

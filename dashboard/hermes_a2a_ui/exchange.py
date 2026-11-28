@@ -6,8 +6,8 @@ through ``security.audit`` and ``protocol.persist_message``, and the shared prot
 metrics are counted. Two compat-safe markers distinguish panel-initiated records
 without changing any built-in signature (documented in ``docs/architecture.md``):
 
-- audit records written here carry a ``"[a2a-console] "`` summary prefix;
-- persisted user entries carry ``input_id="a2a-console:<exchange_id>"`` (the existing
+- audit records written here carry a ``"[hermes-a2a-ui] "`` summary prefix;
+- persisted user entries carry ``input_id="hermes-a2a-ui:<exchange_id>"`` (the existing
   free-form field), so the conversation log can tell panel turns from inbound turns.
 
 Streaming peers (card ``capabilities.streaming``) get ``SendStreamingMessage`` (SSE,
@@ -34,8 +34,8 @@ from .peerhttp import PeerRedirected
 
 log = logging.getLogger(__name__)
 
-AUDIT_MARKER = "[a2a-console] "
-INPUT_ID_PREFIX = "a2a-console:"
+AUDIT_MARKER = "[hermes-a2a-ui] "
+INPUT_ID_PREFIX = "hermes-a2a-ui:"
 PROGRESS_TEXT_LIMIT = 2000
 STREAM_RPC_METHOD = "SendStreamingMessage"  # v1.0 PascalCase, same convention as built-in SendMessage
 CANCEL_TIMEOUT = 10
@@ -118,7 +118,7 @@ def start_exchange(peer_ref: str, peer: dict, message: str, context_id: str) -> 
     state.exchanges.add(rec)
     state.hub.publish("task.update", {"exchange_id": rec.exchange_id, "state": rec.state, "peer": label})
     threading.Thread(target=_run, args=(rec, peer_ref, peer, message),
-                     name=f"a2a-console-{rec.exchange_id}", daemon=True).start()
+                     name=f"hermes-a2a-ui-{rec.exchange_id}", daemon=True).start()
     return rec.view()
 
 
@@ -127,12 +127,12 @@ def _run(rec, peer_ref: str, peer: dict, message: str) -> None:
         _run_inner(rec, peer_ref, peer, message)
     except PeerRedirected as exc:
         # A temporary target tried to bounce us elsewhere (30x): reported as a structured
-        # result, no second request ever issued (see a2a_console.peerhttp).
+        # result, no second request ever issued (see hermes_a2a_ui.peerhttp).
         _fail(rec, "redirected", exc.message(), exc.status, redirect=exc.payload())
     except ExchangeFailed as exc:
         _fail(rec, exc.kind, exc.message, exc.http_status)
     except Exception as exc:  # noqa: BLE001 - the worker must never die silently
-        log.debug("a2a-console: exchange %s failed", rec.exchange_id, exc_info=True)
+        log.debug("hermes-a2a-ui: exchange %s failed", rec.exchange_id, exc_info=True)
         _fail(rec, "error", exc.__class__.__name__)
 
 
@@ -423,7 +423,7 @@ def _complete(rec, state_value: str, reply: str, artifacts: list[str], reply_ctx
             if final_ctx != rec.context_id:
                 rec.context_id = final_ctx
     except Exception:
-        log.debug("a2a-console: reply persistence failed", exc_info=True)
+        log.debug("hermes-a2a-ui: reply persistence failed", exc_info=True)
     state.hub.publish("task.update", {"exchange_id": rec.exchange_id, "state": rec.state})
 
 
@@ -474,7 +474,7 @@ def cancel_exchange(exchange_id: str) -> Optional[dict]:
             else:
                 tools._http_post_json(rec._rpc_url, body, rec._headers, CANCEL_TIMEOUT)
         except Exception:
-            log.debug("a2a-console: remote tasks/cancel failed (ignored)", exc_info=True)
+            log.debug("hermes-a2a-ui: remote tasks/cancel failed (ignored)", exc_info=True)
 
     with _transition(rec) as target:
         if target is None:

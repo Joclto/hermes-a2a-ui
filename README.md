@@ -1,4 +1,4 @@
-# a2a-console
+# hermes-a2a-ui
 
 A Hermes plugin that adds a human-facing console for the built-in
 [A2A platform](https://a2a-protocol.org) (`a2a-platform`): inspect configured peers and
@@ -6,7 +6,7 @@ their Agent Cards, call peers from a dashboard panel with the same redaction, au
 persistence semantics as the agent's own `a2a_call`, watch your inbound task store, and
 browse persisted conversations and the audit log.
 
-This repository ships the **backend API** (mounted at `/api/plugins/a2a-console/` inside
+This repository ships the **backend API** (mounted at `/api/plugins/hermes-a2a-ui/` inside
 the gateway), the **desktop page** (`desktop/plugin.js`, a native Hermes Desktop page at
 `/a2a`), their test suites, and the architecture documentation.
 
@@ -38,11 +38,11 @@ Two steps, like any Hermes plugin:
 1. Install the plugin package (clone or copy this repository into your plugins root, or
    install it from the catalog once listed):
    ```
-   <your plugins root>/a2a-console/
+   <your plugins root>/hermes-a2a-ui/
    ```
 2. Enable it and restart the dashboard/gateway:
    ```
-   hermes plugins enable a2a-console
+   hermes plugins enable hermes-a2a-ui
    ```
    The Python backend is imported only when the plugin is in `plugins.enabled`
    (and not in `plugins.disabled`).

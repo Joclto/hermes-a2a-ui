@@ -1,15 +1,15 @@
-# a2a-console — Architecture
+# hermes-a2a-ui — Architecture
 
-`a2a-console` is a third-party Hermes plugin that adds a human-facing console for the
+`hermes-a2a-ui` is a third-party Hermes plugin that adds a human-facing console for the
 built-in A2A platform plugin (`plugins/platforms/a2a/`). This document describes the
 deliverable as of Phase 2: the repository skeleton, the Python backend mounted at
-`/api/plugins/a2a-console/`, the desktop half (`desktop/plugin.js` — a native Hermes
+`/api/plugins/hermes-a2a-ui/`, the desktop half (`desktop/plugin.js` — a native Hermes
 Desktop page at `/a2a`), their test suites, and the design decisions behind them.
 
 ## What it is
 
 The built-in A2A plugin gives the *agent* five outbound tools and an inbound adapter, but
-no human-facing surface. a2a-console gives the operator a backend API (and later a panel)
+no human-facing surface. hermes-a2a-ui gives the operator a backend API (and later a panel)
 to: inspect configured peers and their Agent Cards, start conversations with peers from a
 panel, watch the live inbound task store, and browse persisted conversations and the
 audit log.
@@ -21,16 +21,16 @@ test suite asserts this for the serialized text of every endpoint.
 ## Layout
 
 ```
-a2a-console/
+hermes-a2a-ui/
   plugin.yaml               manifest (no tools/hooks/commands declared)
   __init__.py               no-op register(ctx)
   pyproject.toml            metadata only; zero runtime deps (fastapi comes from Hermes); dev extra: pytest; no [build-system] — the plugin is loaded in place (a build backend would make `hermes plugins enable` build it and fail on the flat layout)
   desktop/
     plugin.js               the desktop half: /a2a page, sidebar row, palette entry, en/zh bundles
   dashboard/
-    manifest.json           {"name": "a2a-console", "api": "plugin_api.py"}
+    manifest.json           {"name": "hermes-a2a-ui", "api": "plugin_api.py"}
     plugin_api.py           path-loads below, exports router
-    a2a_console/
+    hermes_a2a_ui/
       __init__.py           lazy-import helpers + PluginUnavailable
       state.py              exchange registry, traffic ring, event hub (all bounded, thread-safe)
       safety.py             temporary-URL guard (SSRF), known-secret collection + masking
@@ -45,13 +45,13 @@ a2a-console/
 ```
 
 `plugin_api.py` is loaded by the dashboard's `import_user_code` **by file path** (no
-package context), so the implementation lives in the sibling `a2a_console` package and
+package context), so the implementation lives in the sibling `hermes_a2a_ui` package and
 `plugin_api.py` inserts its own directory on `sys.path` before importing the router.
 
 ## Reuse, not re-implementation
 
 Everything peer-related goes through the built-in plugin's modules, imported lazily
-inside functions (`a2a_console/__init__.py:a2a_module`):| Concern | Reused from `plugins.platforms.a2a` |
+inside functions (`hermes_a2a_ui/__init__.py:a2a_module`):| Concern | Reused from `plugins.platforms.a2a` |
 |---|---|
 | Peer/config resolution | `tools._configured_peers`, `tools._resolve_peer` (no second config parser exists here) |
 | Auth headers | `tools._auth_header` |
@@ -74,7 +74,7 @@ instead of a 500. `GET /status` reports `platform_plugin_available` accordingly.
 
 ## REST interface
 
-Paths are relative to `/api/plugins/a2a-console/` (mounted by the dashboard's plugin API
+Paths are relative to `/api/plugins/hermes-a2a-ui/` (mounted by the dashboard's plugin API
 loader, behind the dashboard's normal auth gate). All handlers that touch the network are
 plain `def` (FastAPI worker-threadpool; the event loop never blocks). Malformed input
 gets FastAPI's 422; policy violations get 400 with a reason; unknown resources get 404.
@@ -83,7 +83,7 @@ A missing built-in plugin gets **200** with `available: false` — never a 500.
 | Method & path | Purpose / notes |
 |---|---|
 | `GET /status` | Inbound state: `platform_enabled`, `port` + `port_source`, `bind_scope` (`loopback`/`widened`), `card_name`, `token_configured` + `peer_token_count` + `shared_token_configured` (**booleans/counts only**), `trusted_peer_count`, `allow_all`, `task_store` stats (active/terminal/max kept), `metrics` snapshot, `platform_plugin_available`, `plugin_version`, `adapter_connected`. `port` resolves exactly like the built-in adapter binds its listener: the running adapter's port, else `A2A_PORT` (env), else `platforms.a2a.extra.port` (config), else the adapter default 9900; `port_source` records which rung answered (`adapter`/`env`/`config`/`default`); when the platform is not enabled both are `null` |
-| `GET /peers?probe=0\|1` | Configured peers from `a2a_agents`: `name`, `url`, `auth_type`, `auth_configured` (bool), `timeout`, `capabilities`. `probe=1` fetches each card serially with the peer's own credentials; adds `reachable`, `latency_ms`, `protocol`, `agent_name`, `findings`, or `error {kind, message}`. `protocol` reads the card's top-level `protocolVersion`, falling back to its JSONRPC interfaces' `protocolVersion` (see `/peers/{name}/card`). Total budget 15 s (`A2A_CONSOLE_PROBE_BUDGET` env); exhausted peers get `kind: budget_exhausted` |
+| `GET /peers?probe=0\|1` | Configured peers from `a2a_agents`: `name`, `url`, `auth_type`, `auth_configured` (bool), `timeout`, `capabilities`. `probe=1` fetches each card serially with the peer's own credentials; adds `reachable`, `latency_ms`, `protocol`, `agent_name`, `findings`, or `error {kind, message}`. `protocol` reads the card's top-level `protocolVersion`, falling back to its JSONRPC interfaces' `protocolVersion` (see `/peers/{name}/card`). Total budget 15 s (`HERMES_A2A_UI_PROBE_BUDGET` env); exhausted peers get `kind: budget_exhausted` |
 | `GET /peers/{name}/card` | Peer card verbatim + human-readable `summary` + `findings`. `summary.protocol_version` follows the v1.0 card layout: top-level `protocolVersion` when present, else the JSONRPC interfaces' `protocolVersion` (all distinct values as a list when they disagree), else `null` — the same rule the conformance check uses (see "Card conformance check") |
 | `POST /discover` | body `{url}`: card + summary + findings for any policy-allowed URL. Sends **no credentials**, writes no config, and never follows redirects: a 3xx comes back structured (`reachable: false`, `redirect: {status, location_host}`, `error.kind: "redirected"`). URL policy: http(s) only; loopback always allowed; otherwise the shared SSRF check (`tools.url_safety.is_safe_url`, honors `security.allow_private_urls`) must pass or the endpoint returns 400 |
 | `GET /card` | Our own inbound card, fetched over `http://127.0.0.1:<port>/.well-known/agent-card.json` (`<port>` resolves through the same chain as `GET /status`, so an enabled platform without a running adapter still answers); reports honestly (`available: false`, `platform_enabled: false`) when the platform is off |
@@ -91,7 +91,7 @@ A missing built-in plugin gets **200** with `available: false` — never a 500.
 | `GET /exchanges/{id}` | Progress: `state` (`queued`/`working`/`completed`/`failed`/`input-required`/`canceled`), `reply`, `artifacts`, `error`, `redirect` (set when a temporary target answered 3xx: `status` + `location_host`), `progress` (streaming events), `duration_ms`, `remote_task_id` |
 | `POST /exchanges/{id}/cancel` | Cancels: attempts the peer's `CancelTask` **only when** the exchange knows a JSONRPC interface from the peer's card *and* the remote task id (the console's reading of "the card declares support" — v1.0 cards carry no cancel capability flag). Regardless of the peer's answer the local terminal state becomes `canceled`; a late reply cannot overwrite it |
 | `POST /rpc` | body `{peer\|url, method, params, timeout?}`: raw JSON-RPC console. Configured peers get their auth header injected; `url` targets get none and never follow redirects (3xx → structured `ok: false` + `redirect: {status, location_host}`, also recorded in the traffic ring). Only whitelisted A2A JSON-RPC methods are allowed (SendMessage/message/send, GetTask, ListTasks, CancelTask, push-config CRUD); streaming methods are refused with a pointer to `/call`. Request+response land in the traffic ring (masked). Peer HTTP statuses are returned as structured `ok: false` + `http_status` payloads — never as 401/429 responses (the dashboard auth layer owns those codes on this mount) |
-| `GET /traffic?limit=` | Panel-initiated traffic ring (default cap 200, `A2A_CONSOLE_TRAFFIC_LIMIT`): `ts`, `target`, `method`, `http_status`, `latency_ms`, `request`, `response`, `findings` |
+| `GET /traffic?limit=` | Panel-initiated traffic ring (default cap 200, `HERMES_A2A_UI_TRAFFIC_LIMIT`): `ts`, `target`, `method`, `http_status`, `latency_ms`, `request`, `response`, `findings` |
 | `DELETE /traffic` | Clears the ring |
 | `GET /conversations` | Persisted conversations: `context_id`, `message_count`, `first_ts`/`last_ts`, `direction` (from the audit record matching the first message's task id; null when unknown), `peer` (same inference; null when unknown), `origin` (`"panel"` when the first user entry carries the console marker, else null) |
 | `GET /conversations/{context_id}?limit=` | One conversation, chronological, default last 200 |
@@ -99,7 +99,7 @@ A missing built-in plugin gets **200** with `available: false` — never a 500.
 | `GET /tasks/{task_id}` | One task from the live store (404 when unknown) |
 | `POST /tasks/{task_id}/cancel` | Cancels an inbound task in the live store (mirrors the adapter's own cancel: complete → reset turns → resolve waiter) |
 | `GET /audit?limit=&direction=&peer=` | Tail of `a2a_audit.jsonl` (default 200, max 1000), corrupt lines skipped, exact-match filters on `direction`/`peer` |
-| `WS /events` (optional) | Pushes `task.update` / `traffic.new` frames + a `hello` frame. Primary channel is `hermes_cli.plugin_events.broadcast_plugin_event('a2a-console', ...)`; this socket is the dashboard-side accelerator. REST polling is always the fallback |
+| `WS /events` (optional) | Pushes `task.update` / `traffic.new` frames + a `hello` frame. Primary channel is `hermes_cli.plugin_events.broadcast_plugin_event('hermes-a2a-ui', ...)`; this socket is the dashboard-side accelerator. REST polling is always the fallback |
 
 ### Card conformance check (shared by probe / peer card / discover / local card)
 
@@ -138,11 +138,11 @@ hub; stream closure decides the terminal state. Non-streaming peers get a blocki
 Two compatibility-safe markers distinguish console-initiated records; neither changes a
 built-in function signature:
 
-1. **Audit**: console-written audit records prefix the summary with `"[a2a-console] "`
+1. **Audit**: console-written audit records prefix the summary with `"[hermes-a2a-ui] "`
    (the `security.audit(direction, peer, task_id, summary)` signature is unchanged; the
    marker is data, visible to any audit reader, filterable by string prefix).
 2. **Conversations**: the persisted user entry carries
-   `input_id="a2a-console:<exchange_id>"` — the existing free-form `input_id` field of
+   `input_id="hermes-a2a-ui:<exchange_id>"` — the existing free-form `input_id` field of
    `protocol.persist_message`. The inbound adapter only ever writes
    `"a2a-msg:<hash>"` input ids, and `logged_input` matches them exactly, so a panel
    marker can never collide with adapter retry logic. `GET /conversations` reads this
@@ -194,7 +194,7 @@ return 400 with the reason.
 
 Because the check only covers the *original* address, requests to temporary addresses
 never follow redirects: every card fetch, JSON-RPC POST, and SSE stream to a
-temporary address runs through `a2a_console.peerhttp`'s module-local opener (a
+temporary address runs through `hermes_a2a_ui.peerhttp`'s module-local opener (a
 subclass of `urllib.request.HTTPRedirectHandler` whose `redirect_request` returns
 `None`; `build_opener` only, **never** `install_opener` — the gateway process shares
 the global default opener with Hermes itself). A 3xx answer is surfaced as a
@@ -208,8 +208,8 @@ the same as the built-in tools.
 
 ## Bounded memory
 
-- Traffic ring: 200 records by default (`A2A_CONSOLE_TRAFFIC_LIMIT`), oldest evicted.
-- Exchange registry: terminal exchanges capped at 200 (`A2A_CONSOLE_EXCHANGE_LIMIT`);
+- Traffic ring: 200 records by default (`HERMES_A2A_UI_TRAFFIC_LIMIT`), oldest evicted.
+- Exchange registry: terminal exchanges capped at 200 (`HERMES_A2A_UI_EXCHANGE_LIMIT`);
   in-flight exchanges are never evicted. Streaming progress per exchange: 100 events.
 - The task-store listing pages at 100 records with a 20-page cap when summing stats.
 - Probe budget: 15 s total across all peers, serial execution.
@@ -232,7 +232,7 @@ only on `hermes_constants` and keep working without the platform plugin.
 ## Events
 
 `state.EventHub.publish(event, payload)` fans out to (1)
-`broadcast_plugin_event('a2a-console', event, payload)` — the sanctioned desktop channel,
+`broadcast_plugin_event('hermes-a2a-ui', event, payload)` — the sanctioned desktop channel,
 a no-op where no client is attached — and (2) the plugin's `/events` WebSocket
 subscribers (bounded queues; a slow client drops live frames). Payloads contain ids,
 states, and targets only — never peer text, never credentials. `task.update` fires on
@@ -245,7 +245,7 @@ built with `jsx()`/`jsxs()` calls, not JSX syntax). Imports resolve to exactly
 `@hermes/plugin-sdk`, `react`, and `react/jsx-runtime`; styling uses the app's UI kit
 and theme variables only (no hardcoded colors, so light and dark themes both work).
 
-**Surfaces.** Default export: `{ id: 'a2a-console', name: 'A2A Console', version }`.
+**Surfaces.** Default export: `{ id: 'hermes-a2a-ui', name: 'A2A Console', version }`.
 `register(ctx)` contributes:
 
 - the full page at `/a2a` (`ROUTES_AREA`),
@@ -253,7 +253,7 @@ and theme variables only (no hardcoded colors, so light and dark themes both wor
   locales) — sidebar labels are static strings captured at registration, so the nav row
   and the palette entry re-register inside `ctx.i18n.onLocaleChange` and follow a locale
   switch,
-- the command palette entry `a2a-console.open` ("Open A2A Console" / "打开 A2A 控制台"),
+- the command palette entry `hermes-a2a-ui.open` ("Open A2A Console" / "打开 A2A 控制台"),
 - two event subscriptions (below).
 
 Strings live in one `en`/`zh` bundle (`ctx.i18n.register` + `usePluginI18n`); the key
@@ -295,9 +295,9 @@ automatic link opening. React Query (`useQuery`/`useMutation`) owns fetching:
 
 **Events.** `register` subscribes with `ctx.onEvent` (retired with the plugin):
 
-- `plugin.a2a-console.task.update` → invalidate the exchange views and the conversation
-  list (the wire name of the backend's `broadcast_plugin_event('a2a-console', 'task.update', …)`),
-- `plugin.a2a-console.traffic.new` → invalidate the traffic list.
+- `plugin.hermes-a2a-ui.task.update` → invalidate the exchange views and the conversation
+  list (the wire name of the backend's `broadcast_plugin_event('hermes-a2a-ui', 'task.update', …)`),
+- `plugin.hermes-a2a-ui.traffic.new` → invalidate the traffic list.
 
 **Layout.** The master/detail areas collapse to a single column on narrow windows
 (`host.state.viewport.narrow`); the peer grid is `auto-fill` responsive. Long text and

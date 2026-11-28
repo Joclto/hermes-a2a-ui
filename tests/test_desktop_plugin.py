@@ -1,4 +1,4 @@
-"""Desktop-half tests for a2a-console: static disk-plugin constraints, a Node vm
+"""Desktop-half tests for hermes-a2a-ui: static disk-plugin constraints, a Node vm
 registration/render smoke run (tests/desktop_plugin_smoke.mjs), and i18n vocabulary
 consistency. Mirrors the hermes-memory-ui desktop test organization."""
 
@@ -69,19 +69,19 @@ def test_desktop_plugin_registers_native_surfaces_and_renders_all_states():
     assert completed.returncode == 0, completed.stderr or completed.stdout
     result = json.loads(completed.stdout)
 
-    assert result["plugin"] == {"id": "a2a-console", "name": "A2A Console", "version": "0.1.0"}
+    assert result["plugin"] == {"id": "hermes-a2a-ui", "name": "A2A Console", "version": "0.1.0"}
     assert result["route"] == "/a2a"
     assert result["sidebar"] == {"path": "/a2a", "label": "A2A", "codicon": "comment-discussion"}
     assert result["palette"] == {
-        "id": "a2a-console.open",
+        "id": "hermes-a2a-ui.open",
         "label": "Open A2A Console",
         "navigation": "/a2a",
     }
     assert result["paletteZhLabel"] == "打开 A2A 控制台"
     assert result["localeSwitchReregistered"] is True
     assert result["eventSubscriptions"] == [
-        "plugin.a2a-console.task.update",
-        "plugin.a2a-console.traffic.new",
+        "plugin.hermes-a2a-ui.task.update",
+        "plugin.hermes-a2a-ui.traffic.new",
     ]
     assert result["i18nLocales"] == ["en", "zh"]
     assert result["zhKeysMatchEn"] is True
@@ -153,7 +153,7 @@ def test_desktop_plugin_version_matches_the_package():
     source = _source()
     plugin_yaml = (ROOT / "plugin.yaml").read_text(encoding="utf-8")
     manifest = json.loads((ROOT / "dashboard" / "manifest.json").read_text(encoding="utf-8"))
-    package_init = (ROOT / "dashboard" / "a2a_console" / "__init__.py").read_text(encoding="utf-8")
+    package_init = (ROOT / "dashboard" / "hermes_a2a_ui" / "__init__.py").read_text(encoding="utf-8")
 
     assert re.search(r"^version:\s*0\.1\.0\s*$", plugin_yaml, re.MULTILINE)
     assert manifest["version"] == "0.1.0"

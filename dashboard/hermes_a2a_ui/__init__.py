@@ -1,4 +1,4 @@
-"""Backend implementation package for the a2a-console dashboard plugin.
+"""Backend implementation package for the hermes-a2a-ui dashboard plugin.
 
 The plugin's router is assembled in ``routes.py``; ``plugin_api.py`` (the file the
 dashboard actually imports) only exposes that router. All access to the built-in
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import importlib
 
-PLUGIN_ID = "a2a-console"
+PLUGIN_ID = "hermes-a2a-ui"
 PLUGIN_VERSION = "0.1.0"
 
 # Where the built-in A2A platform plugin lives inside a Hermes checkout/install.

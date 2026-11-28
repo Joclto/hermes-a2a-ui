@@ -1,10 +1,10 @@
-# a2a-console（A2A 控制台）
+# hermes-a2a-ui（A2A 控制台）
 
 一个 Hermes 插件，为内置 [A2A 平台](https://a2a-protocol.org)（agent-to-agent）提供一个
 面向人的控制台：查看已配置的对端及其名片，从面板向对端发起对话（脱敏、审计、落盘语义与
 智能体自己的 `a2a_call` 完全一致），监视本机入站任务库，浏览已持久化的对话与审计日志。
 
-本仓库交付：**后端 API**（挂在网关进程内的 `/api/plugins/a2a-console/`）、**桌面页**
+本仓库交付：**后端 API**（挂在网关进程内的 `/api/plugins/hermes-a2a-ui/`）、**桌面页**
 （`desktop/plugin.js`，Hermes 桌面应用的 `/a2a` 原生页面）、两套测试，以及架构文档。
 
 ## 功能
@@ -29,11 +29,11 @@
 
 1. 安装插件包（克隆或复制本仓库到你的插件根目录，或列入目录后从目录安装）：
    ```
-   <你的插件根目录>/a2a-console/
+   <你的插件根目录>/hermes-a2a-ui/
    ```
 2. 启用并重启网关：
    ```
-   hermes plugins enable a2a-console
+   hermes plugins enable hermes-a2a-ui
    ```
    只有当插件出现在 `config.yaml` 的 `plugins.enabled`（且不在 `plugins.disabled`）里时，
    Python 后端才会被导入。

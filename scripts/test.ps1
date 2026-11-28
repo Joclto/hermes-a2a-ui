@@ -1,4 +1,4 @@
-# Runs the a2a-console test suite against a Hermes checkout (the official contribution
+# Runs the hermes-a2a-ui test suite against a Hermes checkout (the official contribution
 # workflow: tests import the real core code via PYTHONPATH):
 #   1. the Python backend suite (pytest, includes the desktop-plugin tests), and
 #   2. the desktop/plugin.js registration + render smoke harness (Node vm, stub SDK).

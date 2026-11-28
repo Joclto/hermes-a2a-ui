@@ -1,4 +1,4 @@
-// Registration + render smoke harness for desktop/plugin.js (a2a-console).
+// Registration + render smoke harness for desktop/plugin.js (hermes-a2a-ui).
 // Runs the disk plugin uncompiled in a vm arena with stub SDK/React modules —
 // the same approach as the hermes-memory-ui smoke test. Prints a JSON summary
 // on success (the pytest wrapper asserts on it).
@@ -264,7 +264,7 @@ const ctx = {
 }
 
 plugin.register(ctx)
-assert.equal(plugin.id, 'a2a-console')
+assert.equal(plugin.id, 'hermes-a2a-ui')
 assert.equal(contributions.filter(item => item.area === sdkValues.ROUTES_AREA).length, 1)
 assert.equal(contributions.filter(item => item.area === sdkValues.SIDEBAR_NAV_AREA).length, 1)
 assert.equal(contributions.filter(item => item.area === sdkValues.PALETTE_AREA).length, 1)
@@ -277,12 +277,12 @@ assert.equal(typeof route.render, 'function')
 assert.equal(navEn.data.path, '/a2a')
 assert.equal(navEn.data.label, 'A2A')
 assert.equal(navEn.data.codicon, 'comment-discussion')
-assert.equal(paletteEn.data.id, 'a2a-console.open')
+assert.equal(paletteEn.data.id, 'hermes-a2a-ui.open')
 assert.equal(paletteEn.data.label, 'Open A2A Console')
 paletteEn.data.run()
 assert.equal(navigations.at(-1), '/a2a')
-assert.ok(eventSubs.some(sub => sub.type === 'plugin.a2a-console.task.update'))
-assert.ok(eventSubs.some(sub => sub.type === 'plugin.a2a-console.traffic.new'))
+assert.ok(eventSubs.some(sub => sub.type === 'plugin.hermes-a2a-ui.task.update'))
+assert.ok(eventSubs.some(sub => sub.type === 'plugin.hermes-a2a-ui.traffic.new'))
 
 // Locale switch: the sidebar row (and palette entry) re-register with fresh labels.
 activeLocale = 'zh'

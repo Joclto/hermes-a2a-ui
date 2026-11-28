@@ -10,7 +10,7 @@ from fake_peer import FakePeer
 
 
 def test_traffic_ring_cap(console, peer_config, monkeypatch):
-    from a2a_console import state
+    from hermes_a2a_ui import state
 
     with FakePeer() as peer:
         peer_config["a2a_agents"]["alpha"]["url"] = peer.base_url
@@ -28,7 +28,7 @@ def test_traffic_ring_cap(console, peer_config, monkeypatch):
 
 
 def test_exchange_registry_cap(console, peer_config, monkeypatch):
-    from a2a_console import state
+    from hermes_a2a_ui import state
 
     with FakePeer() as peer:
         peer_config["a2a_agents"]["alpha"]["url"] = peer.base_url

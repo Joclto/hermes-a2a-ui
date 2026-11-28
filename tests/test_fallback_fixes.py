@@ -20,7 +20,7 @@ def _status(console) -> dict:
 # --- A: /status port + port_source -------------------------------------------------
 
 def test_port_source_adapter(console, inbound_tokens, monkeypatch):
-    from a2a_console import localstate
+    from hermes_a2a_ui import localstate
 
     adapter = SimpleNamespace(port=9911, is_connected=True, host="127.0.0.1",
                               agent_name="test-agent")
@@ -33,7 +33,7 @@ def test_port_source_adapter(console, inbound_tokens, monkeypatch):
 
 
 def test_port_source_env_beats_config(console, inbound_tokens, monkeypatch):
-    from a2a_console import localstate
+    from hermes_a2a_ui import localstate
 
     monkeypatch.setattr(localstate, "_config",
                         lambda: {"platforms": {"a2a": {"enabled": True, "extra": {"port": 9124}}}})
@@ -44,7 +44,7 @@ def test_port_source_env_beats_config(console, inbound_tokens, monkeypatch):
 
 
 def test_port_source_config(console, inbound_tokens, monkeypatch):
-    from a2a_console import localstate
+    from hermes_a2a_ui import localstate
 
     monkeypatch.setattr(localstate, "_config",
                         lambda: {"platforms": {"a2a": {"enabled": True, "extra": {"port": 9124}}}})
@@ -54,7 +54,7 @@ def test_port_source_config(console, inbound_tokens, monkeypatch):
 
 
 def test_port_source_default(console, inbound_tokens, monkeypatch):
-    from a2a_console import localstate
+    from hermes_a2a_ui import localstate
 
     monkeypatch.setattr(localstate, "_config",
                         lambda: {"platforms": {"a2a": {"enabled": True, "extra": {"port": "not-a-port"}}}})
@@ -89,7 +89,7 @@ def test_local_card_via_env_port(console, monkeypatch):
 # --- B: protocol version resolution -------------------------------------------------
 
 def test_protocol_version_resolution_rules():
-    from a2a_console import peers
+    from hermes_a2a_ui import peers
 
     # top-level wins even when interfaces also declare one
     assert peers.protocol_version_of({"protocolVersion": "1.0"}) == "1.0"
@@ -123,7 +123,7 @@ def test_peer_fields_use_interface_fallback(console, peer_config):
 
 
 def test_summary_protocol_version_null_without_any_version():
-    from a2a_console import peers
+    from hermes_a2a_ui import peers
 
     card = {"name": "example-agent", "description": "d", "url": "http://localhost:9900/",
             "supportedInterfaces": [
@@ -146,7 +146,7 @@ def test_observed_v10_card_has_no_warnings(console, peer_config):
 
 
 def test_card_findings_version_rules():
-    from a2a_console import peers
+    from hermes_a2a_ui import peers
     from fake_peer import observed_v10_card
 
     base = {"name": "example-agent", "description": "d", "url": "http://localhost:9900/",

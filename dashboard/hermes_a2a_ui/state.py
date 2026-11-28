@@ -1,4 +1,4 @@
-"""In-process state for the a2a-console backend.
+"""In-process state for the hermes-a2a-ui backend.
 
 Three bounded, thread-safe pieces:
 
@@ -181,7 +181,7 @@ class TrafficRing:
 class EventHub:
     """``task.update`` / ``traffic.new`` fan-out.
 
-    Primary channel: ``broadcast_plugin_event('a2a-console', ...)`` (reaches the desktop
+    Primary channel: ``broadcast_plugin_event('hermes-a2a-ui', ...)`` (reaches the desktop
     half; a no-op where no client is attached). Secondary: the plugin's own ``/events``
     WebSocket subscribers. REST polling always remains the fallback.
     """
@@ -210,7 +210,7 @@ class EventHub:
 
             broadcast_plugin_event(self._plugin_id, event, payload)
         except Exception:
-            log.debug("a2a-console: plugin event broadcast unavailable", exc_info=True)
+            log.debug("hermes-a2a-ui: plugin event broadcast unavailable", exc_info=True)
         frame = {"type": event, **payload, "ts": iso_now()}
         with self._lock:
             subs = list(self._subs)
@@ -232,9 +232,9 @@ class EventHub:
             self._subs.clear()
 
 
-exchanges = ExchangeRegistry(_env_limit("A2A_CONSOLE_EXCHANGE_LIMIT", EXCHANGE_LIMIT_DEFAULT))
-traffic = TrafficRing(_env_limit("A2A_CONSOLE_TRAFFIC_LIMIT", TRAFFIC_LIMIT_DEFAULT))
-hub = EventHub("a2a-console")
+exchanges = ExchangeRegistry(_env_limit("HERMES_A2A_UI_EXCHANGE_LIMIT", EXCHANGE_LIMIT_DEFAULT))
+traffic = TrafficRing(_env_limit("HERMES_A2A_UI_TRAFFIC_LIMIT", TRAFFIC_LIMIT_DEFAULT))
+hub = EventHub("hermes-a2a-ui")
 
 
 def reset_all() -> None:

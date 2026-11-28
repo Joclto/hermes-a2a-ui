@@ -105,7 +105,7 @@ def known_secrets() -> list[str]:
             if isinstance(token, str) and len(token) >= _MIN_SECRET_LENGTH:
                 secrets.add(token)
     except Exception:
-        log.debug("a2a-console: no configured peer secrets collectable", exc_info=True)
+        log.debug("hermes-a2a-ui: no configured peer secrets collectable", exc_info=True)
     try:
         from . import a2a_attr, a2a_module
 
@@ -115,7 +115,7 @@ def known_secrets() -> list[str]:
             if isinstance(token, str) and len(token) >= _MIN_SECRET_LENGTH:
                 secrets.add(token)
     except Exception:
-        log.debug("a2a-console: no inbound A2A secrets collectable", exc_info=True)
+        log.debug("hermes-a2a-ui: no inbound A2A secrets collectable", exc_info=True)
     return [value for value in secrets if value]
 
 

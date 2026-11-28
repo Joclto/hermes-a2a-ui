@@ -24,7 +24,7 @@ def test_conversation_persisted_and_identified_as_panel(console, peer_config, is
     context_id = view["context_id"]
     entries = a2a_protocol.load_conversation(context_id, limit=0)
     assert [e["role"] for e in entries] == ["user", "agent"]
-    assert entries[0]["input_id"].startswith("a2a-console:")
+    assert entries[0]["input_id"].startswith("hermes-a2a-ui:")
     assert entries[0]["input_id"].endswith(view["exchange_id"])
     assert entries[0]["task_id"] == view["task_id"]
 
@@ -56,7 +56,7 @@ def test_audit_written_filtered_and_prefixed(console, peer_config, isolated_herm
     mine = [r for r in records if r["task_id"] == view["task_id"]]
     assert mine and mine[0]["direction"] == "outbound"
     assert mine[0]["peer"] == "alpha"
-    assert mine[0]["summary"].startswith("[a2a-console] ")
+    assert mine[0]["summary"].startswith("[hermes-a2a-ui] ")
 
     payload = console.client.get("/audit?limit=100").json()
     assert payload["available"] is True and payload["count"] >= 1
