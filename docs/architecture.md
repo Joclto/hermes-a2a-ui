@@ -249,12 +249,21 @@ and theme variables only (no hardcoded colors, so light and dark themes both wor
 `register(ctx)` contributes:
 
 - the full page at `/a2a` (`ROUTES_AREA`),
-- the sidebar row (`SIDEBAR_NAV_AREA`, codicon `comment-discussion`, label `A2A` in both
-  locales) — sidebar labels are static strings captured at registration, so the nav row
-  and the palette entry re-register inside `ctx.i18n.onLocaleChange` and follow a locale
-  switch,
+- the sidebar row (`SIDEBAR_NAV_AREA`) — sidebar labels are static strings captured at
+  registration, so the nav row and the palette entry re-register inside
+  `ctx.i18n.onLocaleChange` and follow a locale switch; they also re-register when the
+  plugin-level running state flips (see "Plugin-level running state" below), wearing the
+  `navRunning` label ("A2A · running" / "A2A · 进行中") and the `sync` codicon while any
+  exchange is in flight,
 - the command palette entry `hermes-a2a-ui.open` ("Open A2A Console" / "打开 A2A 控制台"),
-- two event subscriptions (below).
+- the running-state engine's event subscriptions (below) plus the query-refresh
+  subscriptions.
+
+At every moment exactly one nav row and one palette entry are live: each
+re-registration first disposes the previous pair, and the running-state subscription
+(`hasRunningExchange.subscribe`) also fires immediately on subscribe, which performs the
+initial contribution. Flips of individual exchange ids within the set never change the
+boolean, so they never re-register.
 
 Strings live in one `en`/`zh` bundle (`ctx.i18n.register` + `usePluginI18n`); the key
 sets are asserted equal by the test suite, and every `t('…')` literal in the source must
@@ -348,7 +357,9 @@ SDK exports: if a future app release renames or removes them, the arc simply sto
 rendering and nothing else in the plugin is affected — the plugin deliberately writes no
 keyframes or colors of its own (reduced-motion handling and theme colors are inherited
 from the same rules). The list keeps inner padding (≥3px) so an outset ring is never
-clipped by the scroll area.
+clipped by the scroll area. The Conversations tab's `TabsTrigger` reuses the same two
+classes for its own arc (see "Conversations tab arc" above) with the same dependency on
+the application's globals.
 
 **Data flow.** All data goes through `ctx.rest('<relative path>')` against the plugin's
 own namespace — the page never addresses a peer directly, never spells the
@@ -370,14 +381,55 @@ automatic link opening. React Query (`useQuery`/`useMutation`) owns fetching:
 - Peer data from the shared card query (Card tab + Tasks tab peer toggle) dedupes
   through the same query key.
 
+**Plugin-level running state.** A module-level nanostores pair —
+`runningExchangeIds` (an `atom` holding the id array) and `hasRunningExchange` (a
+`computed` boolean) — lives outside React, so the indicators work while the page is
+never mounted. Data sources and reconciliation moments:
+
+1. `plugin.hermes-a2a-ui.task.update` (payload `{exchange_id, state}`): a terminal
+   state removes the id, any other state adds it; the set publishes immediately.
+2. `GET /conversations` reconciliation, with the list's `active_exchange_id` as the
+   authority, at four moments: (a) right after registration, retried every 2 s until the
+   first success (the gateway may not be up yet; failures keep the current set and never
+   clear it); (b) on `gateway.ready` (a real backend gateway event that reaches plugins
+   through the SDK's event tap — `ctx.onEvent('gateway.ready', …)`); (c) ~1.5 s after
+   each `task.update` burst (debounced, so consecutive events coalesce into one fetch);
+   (d) every 10 s while the set is non-empty — a safety net for a missed terminal event
+   (e.g. a gateway restart mid-exchange) — stopping once the set drains.
+3. Publishing is membership-based: `hasRunningExchange` only flips when the set goes
+   empty↔non-empty, so id-level churn never re-registers the chrome. A failed
+   reconciliation request keeps the previous set untouched.
+
+All engine timers come from `ctx.setTimeout`/`ctx.setInterval` (scoped to the plugin)
+and the event subscriptions and the store subscription are disposed with the plugin;
+when nothing is running and the first sync has succeeded, no timers are armed and no
+scheduled requests exist.
+
+**Why the sidebar row is only a static marker.** The application renders contributed
+sidebar rows itself from a `SidebarNavContribution` payload of `{path, label, codicon}`
+(no animation slot, badge, or runtime field), so the running state can only be expressed
+by re-registering the row with a different label and codicon (`navRunning` + `sync`),
+never by animating it.
+
+**Conversations tab arc.** While `hasRunningExchange` is true, the Conversations
+`TabsTrigger` gains `relative` and renders the same app-global arc element as the
+session rows — `<span aria-hidden="true" className="arc-border arc-row" />` ahead of the
+label — reusing the application's global stylesheet classes verbatim; the tab arc
+depends on the store only (not on the tab being selected, nor on the page having been
+mounted) and disappears when the set drains. The `TabsList`'s own padding keeps the
+outset ring unclipped.
+
 **Events.** `register` subscribes with `ctx.onEvent` (retired with the plugin):
 
-- `plugin.hermes-a2a-ui.task.update` → invalidate the exchange views, the conversation
-  list, and the conversation thread queries (the wire name of the backend's
+- `plugin.hermes-a2a-ui.task.update` → two handlers: the running-state engine (tracks
+  the exchange id against the terminal-state list, publishes the store, schedules the
+  debounced reconciliation) and the query refresher — invalidate the exchange views, the
+  conversation list, and the conversation thread queries (the wire name of the backend's
   `broadcast_plugin_event('hermes-a2a-ui', 'task.update', …)`). The thread invalidation
   closes the gap between the mutation-driven refetches and the worker's own persistence
   moments: the question lands on disk shortly after `/call` returns, the agent reply at
   the terminal state.
+- `gateway.ready` → the engine's reconciliation trigger (see above).
 - `plugin.hermes-a2a-ui.traffic.new` → invalidate the traffic list.
 
 **Layout.** The master/detail areas collapse to a single column on narrow windows
@@ -419,7 +471,15 @@ app — the same shape as the dashboard mount. Isolation:
   asserts the registrations, the locale-switch re-registration, the en/zh vocabulary
   parity, the REST surface, and the rendered page states: loading, backend-down, empty,
   populated, the exchange lifecycle, and remount adoption of in-flight exchanges — with
-  untrusted text staying text), and a version-consistency check. `scripts/test.ps1` runs
+  untrusted text staying text), and a version-consistency check. The smoke's stub SDK
+  carries minimal `atom`/`computed` implementations and the stub `ctx` provides
+  `onDispose` plus manually-triggerable fake `setTimeout`/`setInterval`; the
+  running-state scenarios (R17–R22) drive them by hand: the nav row's running flip and
+  single-live-chrome invariant (R17), the Conversations tab arc independent of tab
+  selection (R18), list reconciliation seeding and clearing the set (R19), the 10 s
+  safety poll draining the set and stopping (R20), the locale switch while running
+  (R21), and the quiet first-sync retry against a not-yet-ready gateway (R22).
+  `scripts/test.ps1` runs
   pytest (which includes these) and then re-runs the Node harness directly; Node must be
   on PATH.
 

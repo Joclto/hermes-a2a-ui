@@ -12,7 +12,7 @@ def test_status_without_adapter(console, peer_config, inbound_tokens):
     response = console.client.get("/status")
     payload = response.json()
     assert payload["platform_plugin_available"] is True
-    assert payload["plugin_version"] == "0.1.3"
+    assert payload["plugin_version"] == "0.1.4"
     assert payload["adapter_connected"] is False
     assert payload["token_configured"] is True          # booleans only, never values
     assert payload["peer_token_count"] == 1
