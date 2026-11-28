@@ -11,6 +11,16 @@ tests ever touch. Behaviors are toggled per instance:
 - ``card_kind``: ``"ok"`` | ``"bad_json"`` | ``"malformed"`` (missing required fields)
   | ``"observed"`` (legal v1.0 card with the version only on its interfaces)
 - ``state`` / ``reply``: the Task state and text a ``SendMessage`` returns
+- ``stream_shape``: ``"default"`` | ``"observed"`` — observed replays the four-frame shape
+  captured from a real streaming v1.0 peer: no status frame carries a message and the
+  answer arrives only via ``artifactUpdate``
+- ``artifact_reply``: text used for artifacts / ``artifactUpdate`` frames (defaults to
+  ``reply``) — lets the status message and the artifact carry different texts
+- ``final_status_message``: attach ``reply`` as the terminal status frame's message
+  (streaming default shape)
+- ``artifact_only``: the blocking ``SendMessage`` result omits the status message, so the
+  answer exists only as a task artifact
+- ``repeat_artifact``: observed stream emits the artifact frame twice (same text)
 - ``cancel_ok``: whether ``CancelTask`` succeeds (else a -32002 JSON-RPC error)
 - ``echo_auth``: append the received ``Authorization`` header to reply texts (blocking
   and streaming) — the token-leak probe: a peer echoing credentials into content
@@ -175,7 +185,9 @@ class FakePeer:
     def __init__(self, *, token: str | None = None, streaming: bool = False, reply: str = "fake reply",
                  state: str = "TASK_STATE_COMPLETED", delay: float = 0.0, frame_delay: float = 0.0,
                  card_delay: float = 0.0, rpc_status: int | None = None, rpc_body: str = "ok",
-                 card_kind: str = "ok", cancel_ok: bool = True, echo_auth: bool = False,
+                 card_kind: str = "ok", stream_shape: str = "default", artifact_reply: str | None = None,
+                 final_status_message: bool = False, artifact_only: bool = False,
+                 repeat_artifact: bool = False, cancel_ok: bool = True, echo_auth: bool = False,
                  redirect_to: str = "", post_redirect_status: int = 302):
         self.token = token
         self.streaming = streaming
@@ -187,6 +199,11 @@ class FakePeer:
         self.rpc_status = rpc_status
         self.rpc_body = rpc_body
         self.card_kind = card_kind
+        self.stream_shape = stream_shape
+        self.artifact_reply = artifact_reply
+        self.final_status_message = final_status_message
+        self.artifact_only = artifact_only
+        self.repeat_artifact = repeat_artifact
         self.cancel_ok = cancel_ok
         self.echo_auth = echo_auth
         self.redirect_to = redirect_to
@@ -232,14 +249,16 @@ class FakePeer:
         context_id = message.get("contextId", "ctx-fake")
         state = state or self.state
         reply = self.reply if reply is None else reply
+        artifact_text = reply if self.artifact_reply is None else self.artifact_reply
         task: dict = {"id": task_id, "contextId": context_id,
                       "status": {"state": state, "timestamp": "2026-01-01T00:00:00.000Z"}}
-        if reply and state in ("TASK_STATE_COMPLETED", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_WORKING"):
+        if reply and state in ("TASK_STATE_COMPLETED", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_WORKING") \
+                and not self.artifact_only:
             task["status"]["message"] = {"role": "ROLE_AGENT", "contextId": context_id, "messageId": "m-fake-1",
                                          "parts": [{"text": reply + extra, "mediaType": "text/plain"}]}
-        if state == "TASK_STATE_COMPLETED" and reply:
+        if state == "TASK_STATE_COMPLETED" and artifact_text:
             task["artifacts"] = [{"artifactId": "artifact-fake-1",
-                                  "parts": [{"text": reply + extra, "mediaType": "text/plain"}]}]
+                                  "parts": [{"text": artifact_text + extra, "mediaType": "text/plain"}]}]
         return task
 
     def _rpc_send(self, handler, request: dict) -> None:
@@ -247,7 +266,10 @@ class FakePeer:
         handler._send_json(200, {"jsonrpc": "2.0", "id": request.get("id"), "result": {"task": task}})
 
     def _rpc_stream(self, handler, request: dict) -> None:
+        if self.stream_shape == "observed":
+            return self._rpc_stream_observed(handler, request)
         request_id = request.get("id")
+        artifact_text = self.reply if self.artifact_reply is None else self.artifact_reply
         task = self._task(request, state="TASK_STATE_SUBMITTED", reply="")
         frames: list[str] = []
 
@@ -264,9 +286,43 @@ class FakePeer:
                                                        "parts": [{"text": "working on it", "mediaType": "text/plain"}]}}}})
         frame({"artifactUpdate": {"taskId": task["id"], "contextId": task["contextId"],
                                   "artifact": {"artifactId": "artifact-fake-1",
-                                               "parts": [{"text": self.reply + self._echo(handler),
+                                               "parts": [{"text": artifact_text + self._echo(handler),
                                                           "mediaType": "text/plain"}]}}})
+        final_status = {"state": self.state, "timestamp": ""}
+        if self.final_status_message:
+            final_status["message"] = {"role": "ROLE_AGENT", "messageId": "m-final",
+                                       "parts": [{"text": self.reply, "mediaType": "text/plain"}]}
         frame({"statusUpdate": {"taskId": task["id"], "contextId": task["contextId"],
+                                "status": final_status}})
+        frames.append(": done\n\n")
+        self._send_sse(handler, frames)
+
+    def _rpc_stream_observed(self, handler, request: dict) -> None:
+        """Replay of the frame shape captured from a real streaming v1.0 peer: the
+        submitted/working/completed status frames carry no message and the answer only
+        arrives as an ``artifactUpdate`` (no name, no last-chunk flag)."""
+        request_id = request.get("id")
+        message = (request.get("params") or {}).get("message") or {}
+        context_id = message.get("contextId", "ctx-fake")
+        task_id = "task-fake-1"
+        frames: list[str] = []
+
+        def frame(payload: dict) -> None:
+            frames.append("data: " + json.dumps({"jsonrpc": "2.0", "id": request_id, "result": payload},
+                                                ensure_ascii=False) + "\n\n")
+
+        frame({"task": {"id": task_id, "contextId": context_id,
+                        "status": {"state": "TASK_STATE_SUBMITTED", "timestamp": ""}}})
+        frame({"statusUpdate": {"taskId": task_id, "contextId": context_id,
+                                "status": {"state": "TASK_STATE_WORKING", "timestamp": ""}}})
+        artifact = {"artifactId": "artifact-fake-1",
+                    "parts": [{"text": self.reply + self._echo(handler), "mediaType": "text/plain"}]}
+        frame({"artifactUpdate": {"taskId": task_id, "contextId": context_id, "artifact": artifact}})
+        if self.repeat_artifact:
+            frame({"artifactUpdate": {"taskId": task_id, "contextId": context_id,
+                                      "artifact": {"artifactId": "artifact-fake-2",
+                                                   "parts": [dict(artifact["parts"][0])]}}})
+        frame({"statusUpdate": {"taskId": task_id, "contextId": context_id,
                                 "status": {"state": self.state, "timestamp": ""}}})
         frames.append(": done\n\n")
         self._send_sse(handler, frames)

@@ -91,6 +91,18 @@ class ExchangeRecord:
     def touch(self) -> None:
         self.updated_iso = iso_now()
 
+    def _served_artifacts(self) -> list[str]:
+        """Artifact texts as the view lists them. Real streaming peers deliver the final
+        answer as an ``artifactUpdate`` that the engine also promotes to ``reply`` — an
+        artifact identical to the reply must not surface a second time, and repeated
+        frames (same text) list once, in first-occurrence order. When ``reply`` is empty
+        (failure, cancel) every distinct artifact is served as-is."""
+        served: list[str] = []
+        for artifact in self.artifacts:
+            if artifact and artifact != self.reply and artifact not in served:
+                served.append(artifact)
+        return served
+
     def view(self) -> dict[str, Any]:
         duration = None
         if self.state in TERMINAL_EXCHANGE_STATES and self.duration_ms is None:
@@ -104,7 +116,7 @@ class ExchangeRecord:
             "remote_task_id": self._remote_task_id,
             "message_length": self.message_length,
             "reply": self.reply,
-            "artifacts": list(self.artifacts),
+            "artifacts": self._served_artifacts(),
             "error": dict(self.error),
             "redirect": dict(self.redirect),
             "http_status": self.http_status,
