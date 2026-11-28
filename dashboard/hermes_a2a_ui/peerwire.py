@@ -72,8 +72,20 @@ def http_get_json(url: str, headers: dict, timeout: int) -> dict:
     return http_json(url, headers, timeout, "GET")
 
 
+def protocol_version() -> str:
+    """``A2A-Version`` for requests: the bundled platform's public ``protocol.PROTOCOL_VERSION``, or
+    the v1.0 literal only when that module cannot be imported (same source as the built-in
+    helper, so the header can never drift from what the built-in tools send)."""
+    try:
+        from . import a2a_module
+
+        return str(a2a_module("protocol").PROTOCOL_VERSION)
+    except Exception:
+        return PROTOCOL_VERSION
+
+
 def http_post_json(url: str, body: dict, headers: dict, timeout: int) -> dict:
-    hdrs = {"Content-Type": "application/json", "A2A-Version": PROTOCOL_VERSION, **headers}
+    hdrs = {"Content-Type": "application/json", "A2A-Version": protocol_version(), **headers}
     return http_json(url, hdrs, timeout, "POST", json.dumps(body).encode("utf-8"))
 
 
