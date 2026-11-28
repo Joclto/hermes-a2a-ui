@@ -3,8 +3,8 @@
 A Hermes plugin that adds a human-facing console for the built-in
 [A2A platform](https://a2a-protocol.org) (`a2a-platform`): inspect configured peers and
 their Agent Cards, call peers from a dashboard panel with the same redaction, audit and
-persistence semantics as the agent's own `a2a_call`, watch your inbound task store, and
-browse persisted conversations and the audit log.
+persistence semantics as the agent's own `a2a_call`, list a peer's tasks, and browse
+persisted conversations and the audit log.
 
 This repository ships the **backend API** (mounted at `/api/plugins/hermes-a2a-ui/` inside
 the gateway), the **desktop page** (`desktop/plugin.js`, a native Hermes Desktop page at
@@ -22,9 +22,12 @@ the gateway), the **desktop page** (`desktop/plugin.js`, a native Hermes Desktop
   panel-initiated records are marked so the agent's `a2a_history` still sees them.
 - **Raw RPC console** — send whitelisted A2A JSON-RPC methods to a configured peer
   (credentials injected) or any allowed URL (no credentials), with a masked traffic log.
-- **Inbound visibility** — your Agent Card, platform status (booleans only), the live
-  task store of the running A2A adapter, task cancellation, persisted conversations,
-  and the audit log tail.
+- **Peer tasks** — list the selected peer's own tasks via its card's JSONRPC interface.
+  The *local inbound* task store is deliberately not exposed: the public plugin surface
+  has no access path to the running adapter, so those endpoints answer a structured
+  `{"available": false}` with the reason instead of guessing.
+- **Inbound visibility** — your Agent Card, platform status from the gateway's public
+  runtime status record (booleans only), persisted conversations, and the audit log tail.
 - **Events** — `task.update` / `traffic.new` frames via
   `broadcast_plugin_event` plus an optional `/events` WebSocket; REST polling is always
   a working fallback.
@@ -33,14 +36,18 @@ the gateway), the **desktop page** (`desktop/plugin.js`, a native Hermes Desktop
 
 ## Install & enable
 
-Two steps, like any Hermes plugin:
+Install the plugin package, then enable it:
 
-1. Install the plugin package from GitHub (any `owner/repo` or Git URL works), or
-   clone/copy this repository into your plugins root as `hermes-a2a-ui/`:
+1. Install — once the plugin is in the Hermes plugin catalog, by catalog name:
+   ```
+   hermes plugins install hermes-a2a-ui
+   ```
+   or directly from GitHub today (any `owner/repo` or Git URL works; you can also
+   clone/copy this repository into your plugins root as `hermes-a2a-ui/`):
    ```
    hermes plugins install Joclto/hermes-a2a-ui
    ```
-2. Enable it — this reloads plugins in the running gateway and ends with a line saying
+2. Enable — this reloads plugins in the running gateway and ends with a line saying
    whether a restart is needed:
    ```
    hermes plugins enable hermes-a2a-ui
@@ -51,28 +58,36 @@ Two steps, like any Hermes plugin:
 The plugin requires the built-in A2A platform plugin (bundled with Hermes) for peer
 features; without it, affected endpoints degrade to `{"available": false}` instead of
 erroring. There are **no Python dependencies to install** — the backend uses FastAPI
-(provided by Hermes) and the standard library.
+(provided by Hermes) and the standard library. It touches Hermes only through the
+interfaces on the official public plugin API list, enforced by
+`hermes plugins validate` (catalog rule 9).
 
 The desktop half (`desktop/plugin.js`) is part of the same package: when the package
 sits in your plugins root, the desktop app picks it up through the usual unified-package
-pipeline (Capabilities → Plugins lists it; enable it there).
+pipeline — in the app's Chinese interface under 技能与工具 → 插件 (Skills & Tools →
+Plugins), listed and enabled there.
 
 ## Desktop page
 
 Open **A2A** in the sidebar (or run "Open A2A Console" from the command palette) to get
 `/a2a`: a compact local-status strip (inbound platform, port, bind scope, token,
-task store, metrics) with a guidance banner when the backend is not mounted, then six
-tabs:
+metrics) with a guidance banner when the backend is not mounted, then six tabs:
 
 1. **Overview** — one card per configured peer (connectivity, latency, protocol version,
    card name, token state, capability tags) with a re-probe button; selecting a peer
-   drives the other tabs. Includes the local inbound detail (task-store stats, metrics).
+   drives the other tabs. Includes the local inbound detail (adapter state source,
+   metrics).
 2. **Conversations** — the persisted conversation list next to the message thread and
-   composer (Enter sends, Shift+Enter breaks), with live progress, cancel, explicit
+   composer (Enter sends, Shift+Enter breaks), with **role-labeled threads** (agent /
+   user turns), a live **running arc** on the conversation row, the Conversations tab
+   itself, and the sidebar row while any exchange is in flight, cancel, explicit
    input-required prompts, and a clear warning before continuing an inbound-started
-   conversation.
-3. **Tasks** — the local inbound task table (state, created time, reply summary) with
-   raw JSON and cancel; switches to the peer's own task list when its card supports it.
+   conversation. Switching away and back re-adopts a running exchange automatically —
+   the progress panel reappears on the exchange's own conversation.
+3. **Tasks** — the selected peer's own task list when its card advertises a JSONRPC
+   interface. The local inbound area explains why it is not available (the public plugin
+   surface has no access path to the running adapter's store); there is no cancel button
+   for local tasks.
 4. **Agent card** — a human-readable summary of the selected peer's card, its v1.0
    conformance findings, copyable raw JSON, and a discover-by-URL dialog (fetch only,
    nothing saved).
@@ -119,7 +134,7 @@ Full interface table: [docs/architecture.md](docs/architecture.md). Summary:
 
 | Method & path | Purpose |
 |---|---|
-| `GET /status` | Inbound platform state (booleans/counts, metrics, task-store stats) |
+| `GET /status` | Inbound platform state (booleans/counts, metrics; connection truth from the gateway's runtime status record) |
 | `GET /peers?probe=0\|1` | Configured peers; optional bounded card probe |
 | `GET /peers/{name}/card` | Peer card + summary + v1.0 findings |
 | `POST /discover` | `{url}` → card + summary + findings (no credentials, no config writes) |
@@ -130,7 +145,8 @@ Full interface table: [docs/architecture.md](docs/architecture.md). Summary:
 | `POST /rpc` | `{peer\|url, method, params}` raw JSON-RPC console (whitelisted methods) |
 | `GET /traffic?limit=` / `DELETE /traffic` | Masked traffic ring / clear it |
 | `GET /conversations`, `GET /conversations/{context_id}?limit=` | Persisted conversations |
-| `GET /tasks?peer=`, `GET /tasks/{task_id}`, `POST /tasks/{task_id}/cancel` | Live inbound task store; peer `ListTasks` |
+| `GET /tasks?peer=` | The peer's `ListTasks` via its card's JSONRPC interface; without `peer` a structured `{"available": false, "reason": ...}` (the local inbound store is not exposed) |
+| `GET /tasks/{task_id}`, `POST /tasks/{task_id}/cancel` | Same structured degradation for the removed local inbound endpoints |
 | `GET /audit?limit=&direction=&peer=` | Audit log tail with filters |
 | `WS /events` | Optional push channel (`task.update`, `traffic.new`) |
 
@@ -176,28 +192,35 @@ What you should know before installing (catalog rule 13):
 
 - **Network calls.** The backend dials A2A peers over HTTP(S): the peers configured in
   your `a2a_agents` (with their configured credentials), URLs you explicitly enter in
-  the console (`/discover`, `/rpc`, `/call` URL form — never with credentials), and your
+  the console (`/discover`, `/rpc`, `/call` URL form — never with credentials, and such
+  temporary addresses never follow redirects and never receive credentials), and your
   own loopback listener for `GET /card`. It never calls any other third-party service
   and never sends telemetry.
-- **Reads outside its own folder.** It reads, through the built-in platform plugin's own
-  readers, your Hermes `a2a_agents` configuration, the inbound A2A token configuration
-  (booleans/counts only leave the backend), the `a2a_conversations/` logs and the
-  `a2a_audit.jsonl` audit file under your Hermes home. It writes only what the built-in
-  functions write (conversation entries, audit rows, metrics) plus the panel markers
-  documented in `docs/architecture.md`.
-- **Credentials.** Peer tokens and inbound A2A tokens are held in memory only to make
-  calls and to be masked out of every response, log, event, and record. They are never
-  written to plugin files, never returned by any endpoint, and never logged. The test
-  suite greps every serialized response for token literals and asserts zero hits.
+- **Reads outside its own folder.** It reads your Hermes `a2a_agents` configuration —
+  including the peers' tokens, which are used only to talk to the peer they belong to:
+  never written to disk, never echoed into any response — the inbound A2A token
+  configuration (booleans/counts only leave the backend), the `a2a_conversations/` logs
+  and the `a2a_audit.jsonl` audit file under your Hermes home, and the gateway's
+  `gateway_state.json` runtime status record (connection truth for `GET /status`). It
+  writes what the built-in functions write (conversation entries, audit rows, metrics)
+  plus the panel markers documented in `docs/architecture.md`.
 - **Background work.** Each panel-initiated call runs on a short-lived worker thread
-  until the peer answers or the configured timeout fires; there are no long-running
-  background processes, no shell commands, and no auto-approval of anything. The
-  desktop page refreshes the overview/status strip every 30 s while it is open, polls
-  an unfinished exchange once per second as a fallback for the push event, and does
-  nothing in the background otherwise.
-- **Dependency.** Peer-facing features reuse the bundled A2A platform plugin; without
-  it the console degrades to explicit `{"available": false}` responses rather than
-  guessing.
+  inside this plugin's process until the peer answers or the configured timeout fires;
+  there are no long-running background processes, no shell commands, and no
+  auto-approval of anything. The desktop page refreshes the overview/status strip every
+  30 s while it is open, polls an unfinished exchange once per second as a fallback for
+  the push event, and does nothing in the background otherwise.
+- **No tools, hooks, or middleware.** The plugin registers no agent tools, no event
+  hooks, and no middleware; it contributes only the dashboard API router and the
+  desktop page.
+- **Dependency on the built-in platform plugin.** Peer-facing features reuse the
+  bundled A2A platform plugin; without it the console degrades to explicit
+  `{"available": false}` responses rather than guessing.
+- **Public interfaces only.** Every Hermes interface the plugin touches is on the
+  official public plugin API list (catalog rule 9), and `hermes plugins validate`
+  checks this: its `warnings` array must be empty. The private peer-wire helpers of the
+  built-in platform plugin are re-implemented locally (`dashboard/hermes_a2a_ui/peerwire.py`,
+  behavior-parity tested against the built-in originals when importable).
 
 ## License
 
