@@ -269,7 +269,7 @@ the two remediation steps with a Retry button.
 | Tab | Contents |
 |---|---|
 | Overview | one card per configured peer (status dot, latency, protocol version, card name, token state, capability tags, findings) + re-probe; selecting a peer drives the other tabs; local inbound detail (adapter state, task-store stats, metrics, console counters); empty state explains `a2a_agents` |
-| Conversations | persisted conversation list (context id, peer, message count, last time, origin badge panel/agent/inbound; the selected row paints the native active band, a row with an unfinished exchange wears the running arc — see below) beside the thread and composer; the role-labeled thread renders whenever a conversation is selected — also while an exchange runs and after it ends; Enter sends (IME-safe via `isSubmitEnter`), Shift+Enter breaks; a running exchange shows live progress with cancel; `input-required` prompts to continue; starting a new conversation clears the selection and suppresses auto-adoption for the rest of the mount; continuing an inbound-originated conversation shows a warning first |
+| Conversations | persisted conversation list (context id, peer, message count, last time, origin badge panel/agent/inbound; the selected row paints the native active band, a row with an unfinished exchange wears the running arc — see below) beside the thread and composer; the role-labeled thread renders whenever a conversation is selected — also while an exchange runs and after it ends; Enter sends (IME-safe via `isSubmitEnter`), Shift+Enter breaks; a running exchange shows live progress with cancel — visible only while the exchange's own conversation is selected (see below); `input-required` prompts to continue; starting a new conversation clears the selection and suppresses auto-adoption for the rest of the mount; continuing an inbound-originated conversation shows a warning first |
 | Tasks | the local inbound task table (id, state, created, reply summary) with raw JSON and cancel; a toggle to the selected peer's `ListTasks` appears only when its card advertises a JSONRPC interface; an unreachable adapter honestly shows `available: false` with its reason |
 | Agent card | the selected peer's card summary (name, description, address, protocol version and interfaces, capabilities, auth requirement, skills), the v1.0 findings list, copyable raw JSON, and a discover-by-URL dialog (fetch + findings, nothing saved) |
 | Traffic | panel-initiated records (time, target, method, HTTP status, latency) with expandable, copyable request/response JSON, a clear button, and the raw-request form (configured peer or manual URL target, method dropdown limited to the backend whitelist, params JSON) |
@@ -277,7 +277,13 @@ the two remediation steps with a Retry button.
 
 **Conversations tab: thread + exchange view.** With a conversation selected, the
 persisted thread (role-labeled messages) is **always** rendered — while an exchange is
-running, and after it ends. The exchange view is split in two halves:
+running, and after it ends. The exchange panel (progress, notices, payload, working
+hint, cancel) belongs to the exchange's own conversation: it renders only while the
+selected conversation is the exchange's `context_id` — or the initiating conversation
+while the exchange view has not loaded yet. On any other row nothing of the exchange
+shows; the list's running arc keeps marking its row, and clicking back to the
+exchange's conversation brings the panel back (the exchange is still held and
+polling). Within the exchange's own conversation the view is split in two halves:
 
 - *The rest* — failure detail, the canceled / input-required notices, and the progress
   collapsible — stays visible while the exchange remains selected.
@@ -285,12 +291,32 @@ running, and after it ends. The exchange view is split in two halves:
   terminal **and** the thread already contains an `agent` message whose text equals
   `view.reply` (the backend serves that artifact only once, so the panel would otherwise
   draw the same answer twice). While the exchange runs, when it failed, or when the reply
-  could not be persisted, the payload stays.
+  could not be persisted, the payload stays. The comparison is always against the
+  selected conversation's thread, which is the exchange's conversation whenever the
+  panel is visible.
+
+**Selection belongs to the user.** No effect moves `activeId` except the user's own
+clicks and one deliberate exception — the single follow. The tab remembers the
+*initiating conversation* of the held exchange: it is recorded when a send succeeds
+(`context_id` of the `POST /call` response) and when an exchange is adopted (auto or by
+clicking the row — that row's context), and it is cleared together with the exchange
+(a 404 cleanup or "New conversation"). When the held exchange **first** reaches a
+terminal state and the peer answered into a different conversation (`view.context_id`
+differs from the initiating one — the backend rewrites the record's `context_id` when
+the reply lands under the peer's returned `contextId`), and the user is still waiting
+on the initiating conversation, the selection moves to the final conversation once, and
+the recorded initiating conversation is retagged to the final one so the same exchange
+can never follow a second time. If the user has already moved to another conversation,
+the selection stays there; the panel still shows on the final conversation's row.
 
 Query invalidation follows the two persistence moments: after a send starts successfully
 the thread query is refetched (the worker persists the question right after the `POST
 /call` response), and when the exchange reaches a terminal state the conversation list
-and the thread are refetched (the agent reply lands there).
+and the exchange's thread are refetched (the agent reply lands there). Both terminal
+refetches and the follow are keyed to a handled `exchangeId:state` signature: they fire
+once per (exchange, terminal state) and never rerun when the selection changes, so
+clicking conversation rows while a finished exchange is held triggers no further list
+or thread invalidation.
 
 **Adopting in-flight exchanges on remount.** The page component unmounts on navigation
 (only title-bar slots stay mounted), so `exchangeId`/`activeId` are component memory and

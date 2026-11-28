@@ -35,7 +35,7 @@ const FIXTURES = {
   status: {
     available: true,
     platform_enabled: true,
-    plugin_version: '0.1.2',
+    plugin_version: '0.1.3',
     adapter_connected: true,
     port: 9900,
     bind_scope: 'loopback',
