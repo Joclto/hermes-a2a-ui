@@ -88,7 +88,7 @@ A missing built-in plugin gets **200** with `available: false` — never a 500.
 | `POST /discover` | body `{url}`: card + summary + findings for any policy-allowed URL. Sends **no credentials**, writes no config, and never follows redirects: a 3xx comes back structured (`reachable: false`, `redirect: {status, location_host}`, `error.kind: "redirected"`). URL policy: http(s) only; loopback always allowed; otherwise the shared SSRF check (`tools.url_safety.is_safe_url`, honors `security.allow_private_urls`) must pass or the endpoint returns 400 |
 | `GET /card` | Our own inbound card, fetched over `http://127.0.0.1:<port>/.well-known/agent-card.json` (`<port>` resolves through the same chain as `GET /status`, so an enabled platform without a running adapter still answers); reports honestly (`available: false`, `platform_enabled: false`) when the platform is off |
 | `POST /call` | body `{peer, message, context_id?}`. `peer` is a configured name or an http(s) URL (URL form is SSRF-guarded, no credentials). Returns immediately `{exchange_id, context_id, task_id}`; the call proceeds on a worker thread |
-| `GET /exchanges/{id}` | Progress: `state` (`queued`/`working`/`completed`/`failed`/`input-required`/`canceled`), `reply`, `artifacts`, `error`, `redirect` (set when a temporary target answered 3xx: `status` + `location_host`), `progress` (streaming events), `duration_ms`, `remote_task_id` |
+| `GET /exchanges/{id}` | Progress: `state` (`queued`/`working`/`completed`/`failed`/`input-required`/`canceled`), `reply`, `artifacts`, `error`, `redirect` (set when a temporary target answered 3xx: `status` + `location_host`), `progress` (streaming events, one entry per peer event — duplicates included), `duration_ms`, `remote_task_id`. `artifacts` semantics: artifact texts that differ from `reply`, listed once each in first-arrival order. Real streaming peers deliver the final answer as an `artifactUpdate` that the engine also promotes to `reply`, so an artifact identical to `reply` is **not** repeated and the typical completed view is `artifacts: []`; when `reply` is empty (failure, cancel) the distinct artifacts are served as-is. Both the streaming and the blocking path share this view contract (`ExchangeRecord._served_artifacts`), and the conversation file still records only the single `reply` |
 | `POST /exchanges/{id}/cancel` | Cancels: attempts the peer's `CancelTask` **only when** the exchange knows a JSONRPC interface from the peer's card *and* the remote task id (the console's reading of "the card declares support" — v1.0 cards carry no cancel capability flag). Regardless of the peer's answer the local terminal state becomes `canceled`; a late reply cannot overwrite it |
 | `POST /rpc` | body `{peer\|url, method, params, timeout?}`: raw JSON-RPC console. Configured peers get their auth header injected; `url` targets get none and never follow redirects (3xx → structured `ok: false` + `redirect: {status, location_host}`, also recorded in the traffic ring). Only whitelisted A2A JSON-RPC methods are allowed (SendMessage/message/send, GetTask, ListTasks, CancelTask, push-config CRUD); streaming methods are refused with a pointer to `/call`. Request+response land in the traffic ring (masked). Peer HTTP statuses are returned as structured `ok: false` + `http_status` payloads — never as 401/429 responses (the dashboard auth layer owns those codes on this mount) |
 | `GET /traffic?limit=` | Panel-initiated traffic ring (default cap 200, `HERMES_A2A_UI_TRAFFIC_LIMIT`): `ts`, `target`, `method`, `http_status`, `latency_ms`, `request`, `response`, `findings` |
@@ -269,11 +269,40 @@ the two remediation steps with a Retry button.
 | Tab | Contents |
 |---|---|
 | Overview | one card per configured peer (status dot, latency, protocol version, card name, token state, capability tags, findings) + re-probe; selecting a peer drives the other tabs; local inbound detail (adapter state, task-store stats, metrics, console counters); empty state explains `a2a_agents` |
-| Conversations | persisted conversation list (context id, peer, message count, last time, origin badge panel/agent/inbound) beside the thread and composer; Enter sends (IME-safe via `isSubmitEnter`), Shift+Enter breaks; a running exchange shows live progress with cancel; `input-required` prompts to continue; starting a new conversation clears the selection; continuing an inbound-originated conversation shows a warning first |
+| Conversations | persisted conversation list (context id, peer, message count, last time, origin badge panel/agent/inbound; the selected row paints the native active band, a row with an unfinished exchange wears the running arc — see below) beside the thread and composer; the role-labeled thread renders whenever a conversation is selected — also while an exchange runs and after it ends; Enter sends (IME-safe via `isSubmitEnter`), Shift+Enter breaks; a running exchange shows live progress with cancel; `input-required` prompts to continue; starting a new conversation clears the selection; continuing an inbound-originated conversation shows a warning first |
 | Tasks | the local inbound task table (id, state, created, reply summary) with raw JSON and cancel; a toggle to the selected peer's `ListTasks` appears only when its card advertises a JSONRPC interface; an unreachable adapter honestly shows `available: false` with its reason |
 | Agent card | the selected peer's card summary (name, description, address, protocol version and interfaces, capabilities, auth requirement, skills), the v1.0 findings list, copyable raw JSON, and a discover-by-URL dialog (fetch + findings, nothing saved) |
 | Traffic | panel-initiated records (time, target, method, HTTP status, latency) with expandable, copyable request/response JSON, a clear button, and the raw-request form (configured peer or manual URL target, method dropdown limited to the backend whitelist, params JSON) |
 | Audit | audit-log tail (time, direction, peer, task id, summary) with direction/peer filters and refresh |
+
+**Conversations tab: thread + exchange view.** With a conversation selected, the
+persisted thread (role-labeled messages) is **always** rendered — while an exchange is
+running, and after it ends. The exchange view is split in two halves:
+
+- *The rest* — failure detail, the canceled / input-required notices, and the progress
+  collapsible — stays visible while the exchange remains selected.
+- *The payload* — the reply box and artifact boxes — hides only once the exchange is
+  terminal **and** the thread already contains an `agent` message whose text equals
+  `view.reply` (the backend serves that artifact only once, so the panel would otherwise
+  draw the same answer twice). While the exchange runs, when it failed, or when the reply
+  could not be persisted, the payload stays.
+
+Query invalidation follows the two persistence moments: after a send starts successfully
+the thread query is refetched (the worker persists the question right after the `POST
+/call` response), and when the exchange reaches a terminal state the conversation list
+and the thread are refetched (the agent reply lands there).
+
+**Session-list row styling (app-global classes).** The selected row paints the theme band
+`bg-(--ui-row-active-background)` — the same token the native session list uses — instead
+of an outline. While the selected exchange is unfinished, its row (a `relative` rounded
+container) renders `<span aria-hidden="true" className="arc-border arc-row" />`, reusing
+the application's own global stylesheet classes verbatim (`.arc-border`,
+`.arc-border.arc-row`, `@keyframes arc-border`). Those classes are app internals, **not**
+SDK exports: if a future app release renames or removes them, the arc simply stops
+rendering and nothing else in the plugin is affected — the plugin deliberately writes no
+keyframes or colors of its own (reduced-motion handling and theme colors are inherited
+from the same rules). The list keeps inner padding (≥3px) so an outset ring is never
+clipped by the scroll area.
 
 **Data flow.** All data goes through `ctx.rest('<relative path>')` against the plugin's
 own namespace — the page never addresses a peer directly, never spells the
@@ -295,8 +324,12 @@ automatic link opening. React Query (`useQuery`/`useMutation`) owns fetching:
 
 **Events.** `register` subscribes with `ctx.onEvent` (retired with the plugin):
 
-- `plugin.hermes-a2a-ui.task.update` → invalidate the exchange views and the conversation
-  list (the wire name of the backend's `broadcast_plugin_event('hermes-a2a-ui', 'task.update', …)`),
+- `plugin.hermes-a2a-ui.task.update` → invalidate the exchange views, the conversation
+  list, and the conversation thread queries (the wire name of the backend's
+  `broadcast_plugin_event('hermes-a2a-ui', 'task.update', …)`). The thread invalidation
+  closes the gap between the mutation-driven refetches and the worker's own persistence
+  moments: the question lands on disk shortly after `/call` returns, the agent reply at
+  the terminal state.
 - `plugin.hermes-a2a-ui.traffic.new` → invalidate the traffic list.
 
 **Layout.** The master/detail areas collapse to a single column on narrow windows

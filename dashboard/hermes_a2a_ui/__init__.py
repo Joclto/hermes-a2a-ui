@@ -12,7 +12,7 @@ from __future__ import annotations
 import importlib
 
 PLUGIN_ID = "hermes-a2a-ui"
-PLUGIN_VERSION = "0.1.0"
+PLUGIN_VERSION = "0.1.1"
 
 # Where the built-in A2A platform plugin lives inside a Hermes checkout/install.
 A2A_PLUGIN_PACKAGE = "plugins.platforms.a2a"
