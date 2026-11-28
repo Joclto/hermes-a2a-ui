@@ -1264,6 +1264,27 @@ assert.equal(notifications.length, 0, 'R22: the successful retry must not toast 
 assert.equal(timersOf('timeout').length + timersOf('interval').length, 0,
   'R22: no timers stay armed on an empty set')
 
+// R23 — the set drains through a terminal event while the reconcile that follows
+// FAILS: the poll must still stop — it follows the set, never a successful fetch.
+FIXTURES.conversations = conversationsWith([
+  { ...twoConversations.conversations[0], active_exchange_id: 'xchg-r23' },
+  twoConversations.conversations[1]
+])
+serveFixturesList()
+await runningStateSetup()
+assert.equal(timersOf('interval').length, 1, 'R23: the seeded running id arms the safety poll')
+restResponder = () => {
+  throw new Error('backend unavailable')
+}
+emitTaskUpdate('xchg-r23', 'completed')
+assert.equal(liveNav()[0].data.label, 'A2A', 'R23: the terminal event restores the idle row')
+assert.equal(timersOf('interval').length, 0, 'R23: the poll stops with the set, before any fetch')
+fireTimersOf('timeout') // the debounced reconcile now fails
+await settle()
+assert.equal(timersOf('interval').length, 0, 'R23: the failed reconcile must not re-arm the poll')
+assert.equal(timersOf('timeout').length, 0, 'R23: no retry is scheduled after a settled first sync')
+assert.equal(notifications.length, 0, 'R23: a failed reconcile must not toast')
+
 // Cleanup: dispose everything the last registration leaked into the heap.
 for (const dispose of disposers.splice(0)) dispose()
 
@@ -1312,6 +1333,7 @@ process.stdout.write(JSON.stringify({
     listReconcileSeedsAndClears: true,
     safetyPollDrainsSet: true,
     localeSwitchWhileRunning: true,
-    firstSyncRetriesQuietly: true
+    firstSyncRetriesQuietly: true,
+    pollStopsWithoutFetch: true
   }
 }))

@@ -537,10 +537,17 @@ function startRunningStateEngine(ctx) {
 
   const ensurePollTimer = () => {
     // Safety-net cadence while the set is non-empty (catches a missed terminal
-    // event, e.g. a gateway restart mid-exchange); stops when it drains.
+    // event, e.g. a gateway restart mid-exchange); stops when it drains — it
+    // follows the set itself, so a failed reconcile can neither leave it running
+    // on an empty set nor keep an indicator up without a poll.
     if (ids.size > 0 && pollTimer === null) {
       pollTimer = ctx.setInterval(() => {
-        if (!disposed && ids.size > 0) sync()
+        if (disposed) return
+        if (ids.size === 0) {
+          ensurePollTimer()
+          return
+        }
+        sync()
       }, RUNNING_RECONCILE_TICK_MS)
     } else if (ids.size === 0 && pollTimer !== null) {
       pollTimer()
@@ -601,6 +608,9 @@ function startRunningStateEngine(ctx) {
       ids.add(id)
     }
     publish()
+    // The poll follows the set from the event itself: armed as soon as an
+    // exchange starts, stopped as soon as the last one ends.
+    ensurePollTimer()
     scheduleAfterEvent()
   })
 
