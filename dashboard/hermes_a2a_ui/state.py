@@ -153,6 +153,17 @@ class ExchangeRegistry:
         for eid in terminal[:excess]:
             self._items.pop(eid, None)
 
+    def active_for_context(self, context_id: str) -> str:
+        """Exchange id of the newest non-terminal record on this context, or "" — served
+        as the conversation list's ``active_exchange_id`` so a remounting panel can
+        re-adopt an in-flight call it lost with its component state."""
+        with self._lock:
+            found = ""
+            for rec in self._items.values():  # insertion order = creation order: keep the newest
+                if rec.context_id == context_id and rec.state not in TERMINAL_EXCHANGE_STATES:
+                    found = rec.exchange_id
+            return found
+
     def terminal_count(self) -> int:
         with self._lock:
             return sum(1 for rec in self._items.values() if rec.state in TERMINAL_EXCHANGE_STATES)

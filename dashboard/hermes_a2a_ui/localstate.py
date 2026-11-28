@@ -441,6 +441,8 @@ def conversations_list() -> dict:
 
         return {"available": False, "reason": exc.detail if isinstance(exc, PluginUnavailable) else str(exc)}
     audit_index = _audit_index()
+    from . import state
+
     items = []
     for context_id in list_conversations():
         entries = load_conversation(context_id, limit=0)
@@ -457,6 +459,7 @@ def conversations_list() -> dict:
             "direction": audit_rec.get("direction") if audit_rec.get("direction") in ("inbound", "outbound") else None,
             "peer": audit_rec.get("peer") or None,
             "origin": "panel" if first_input.startswith("hermes-a2a-ui:") else None,
+            "active_exchange_id": state.exchanges.active_for_context(context_id),
         })
     items.sort(key=lambda item: (item.get("last_ts") or 0), reverse=True)
     return {"available": True, "count": len(items), "conversations": items}

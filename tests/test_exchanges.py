@@ -3,6 +3,8 @@ JSON-RPC errors, and outbound redaction parity with the built-in tools."""
 
 from __future__ import annotations
 
+import time
+
 from conftest import TOKEN_ALPHA, call_and_wait, wait_terminal
 from fake_peer import FakePeer
 
@@ -192,3 +194,68 @@ def test_duplicate_artifact_frames_listed_once(console, peer_config):
         assert final["state"] == "completed"
         assert final["reply"] == "same words"
         assert final["artifacts"] == []
+
+
+def _conversation_item(client, context_id: str) -> dict:
+    listing = client.get("/conversations").json()
+    assert listing["available"] is True
+    match = next((c for c in listing["conversations"] if c["context_id"] == context_id), None)
+    assert match is not None, f"conversation {context_id} missing from the list"
+    return match
+
+
+def test_conversations_list_reports_active_exchange(console, peer_config):
+    """T5: while a slow exchange runs, its conversation's list entry carries
+    active_exchange_id == the exchange id; after a terminal state the field is ""."""
+    with FakePeer(token=TOKEN_ALPHA, delay=3.0) as peer:
+        peer_config["a2a_agents"]["alpha"]["url"] = peer.base_url
+        view = console.client.post("/call", json={"peer": "alpha", "message": "slow please"}).json()
+        assert view["exchange_id"].startswith("xchg-")
+        # The worker persists the question right after POST /call returns; wait for the
+        # conversation row to appear while the exchange is still mid-flight.
+        deadline = time.time() + 5.0
+        item = None
+        while time.time() < deadline:
+            listing = console.client.get("/conversations").json()
+            item = next((c for c in listing["conversations"] if c["context_id"] == view["context_id"]), None)
+            if item is not None:
+                break
+            time.sleep(0.05)
+        assert item is not None, "conversation did not appear while the exchange ran"
+        assert item["active_exchange_id"] == view["exchange_id"]
+        final = wait_terminal(console.client, view["exchange_id"])
+        assert final["state"] == "completed"
+        assert _conversation_item(console.client, view["context_id"])["active_exchange_id"] == ""
+
+
+def test_active_exchange_id_only_for_running_exchange(console, peer_config):
+    """T6: a conversation with no exchange at all reports ""; with a finished and a
+    running exchange on the same context, only the running one is reported."""
+    from plugins.platforms.a2a import protocol as a2a_protocol
+
+    # A conversation persisted outside the console never carries the field.
+    direct_ctx = a2a_protocol.new_context_id()
+    a2a_protocol.persist_message(direct_ctx, "user", "agent-initiated turn", "task-direct")
+    assert _conversation_item(console.client, direct_ctx)["active_exchange_id"] == ""
+
+    with FakePeer(token=TOKEN_ALPHA) as peer:
+        peer_config["a2a_agents"]["alpha"]["url"] = peer.base_url
+        first = console.client.post("/call", json={"peer": "alpha", "message": "one"}).json()
+        wait_terminal(console.client, first["exchange_id"])
+        assert _conversation_item(console.client, first["context_id"])["active_exchange_id"] == ""
+
+    with FakePeer(token=TOKEN_ALPHA, delay=1.5) as peer:
+        peer_config["a2a_agents"]["alpha"]["url"] = peer.base_url
+        second = console.client.post("/call", json={"peer": "alpha", "message": "two",
+                                                    "context_id": first["context_id"]}).json()
+        deadline = time.time() + 5.0
+        active = ""
+        while time.time() < deadline:
+            active = _conversation_item(console.client, first["context_id"])["active_exchange_id"]
+            if active:
+                break
+            time.sleep(0.05)
+        assert active == second["exchange_id"]
+        assert active != first["exchange_id"]
+        wait_terminal(console.client, second["exchange_id"])
+        assert _conversation_item(console.client, first["context_id"])["active_exchange_id"] == ""
