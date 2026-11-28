@@ -35,7 +35,7 @@ const FIXTURES = {
   status: {
     available: true,
     platform_enabled: true,
-    plugin_version: '0.1.1',
+    plugin_version: '0.1.2',
     adapter_connected: true,
     port: 9900,
     bind_scope: 'loopback',
@@ -70,7 +70,10 @@ const FIXTURES = {
     messages: [
       { ts: 1_700_000_000, role: 'ROLE_USER', text: '<img src=x onerror=alert(1)>', task_id: 'task-1' }
     ]
-  }
+  },
+  // Optional per-id exchange views / failures (fall back to FIXTURES.exchange when unset).
+  exchanges: null,
+  exchangeErrors: null
 }
 
 function statusDownFixture() {
@@ -153,6 +156,15 @@ const sdkValues = {
       }
       return { data: undefined, isLoading: false, error: null, refetch: () => {} }
     }
+    if (options.enabled === false) return { data: undefined, isLoading: false, error: null, refetch: () => {} }
+    if (options.queryKey[1] === 'exchange') {
+      const id = String(options.queryKey[2] ?? '')
+      const failure = FIXTURES.exchangeErrors && FIXTURES.exchangeErrors[id]
+      if (failure) return { data: undefined, isLoading: false, error: failure, refetch: () => {} }
+      if (FIXTURES.exchanges && Object.hasOwn(FIXTURES.exchanges, id)) {
+        return { data: FIXTURES.exchanges[id] ?? null, isLoading: false, error: null, refetch: () => {} }
+      }
+    }
     const data = fixtureFor(options.queryKey)
     return { data, isLoading: false, error: null, refetch: () => {} }
   },
@@ -160,12 +172,20 @@ const sdkValues = {
 }
 
 const reactValues = {
-  useEffect: () => {},
+  // Effects run at their call position during the stub render; a state write they
+  // perform is observed by the NEXT render, matching React's effect-then-rerender flow.
+  useEffect: fn => {
+    if (typeof fn === 'function') fn()
+  },
   useMemo: fn => fn(),
   useState: initial => {
     const index = stateCursor++
-    if (stateValues.has(index)) return [stateValues.get(index), value => { stateValues.set(index, value) }]
-    return [initial, () => {}]
+    if (!stateValues.has(index)) {
+      stateValues.set(index, typeof initial === 'function' ? initial() : initial)
+    }
+    return [stateValues.get(index), value => {
+      stateValues.set(index, typeof value === 'function' ? value(stateValues.get(index)) : value)
+    }]
   }
 }
 
@@ -456,7 +476,7 @@ assert.match(textContent(conversationsTree), /This conversation was started by a
 assert.ok(find(conversationsTree, node => node.type === sdkValues.Textarea), 'the conversation input must be present')
 stateValues.clear()
 
-// --- exchange view + session-list rendering (R1–R6) ----------------------------------
+// --- exchange view + session-list rendering (R1–R11) ----------------------------------
 
 const QUESTION = 'observed question text'
 const REPLY = 'observed final answer text'
@@ -639,6 +659,135 @@ const settledTree = renderPage()
 assert.equal(arcSpans(settledTree).length, 0, 'R6: the arc must disappear once the exchange is terminal')
 FIXTURES.exchange = null
 
+// R7 — remount adoption: the page unmounts on navigation, so a fresh mount starts with
+// empty component state; the list's active_exchange_id re-adopts the in-flight exchange.
+FIXTURES.conversations = conversationsWith([
+  { ...twoConversations.conversations[0], active_exchange_id: 'xchg-1' },
+  twoConversations.conversations[1]
+])
+FIXTURES.thread = questionThreadFixture
+FIXTURES.exchange = workingExchangeFixture
+stateValues.clear()
+stateValues.set(1, 'conversations') // the user re-opened the conversations tab
+const firstPaint = renderPage()
+assert.equal(arcSpans(firstPaint).length, 1,
+  'R7: the arc must follow active_exchange_id before any adoption happened')
+const remountTree = renderPage() // the adoption effect committed; React re-renders at once
+const adoptedRow = conversationRows(remountTree).find(row => textContent(row).includes('ctx-abc'))
+assert.ok(adoptedRow.props.className.includes('bg-(--ui-row-active-background)'),
+  'R7: the adopted conversation must be selected')
+assert.equal(arcSpans(remountTree).length, 1, 'R7: exactly the running row wears the arc')
+assert.ok(find(remountTree, node => node.props && node.props['data-a2a-exchange'] === 'working'),
+  'R7: the exchange view must be adopted')
+assert.match(textContent(remountTree), /Working…/)
+assert.ok(textContent(remountTree).includes('Cancel'), 'R7: the cancel button must be adopted')
+assert.ok(textContent(remountTree).includes(QUESTION), 'R7: the thread must show the question')
+
+// R8 — the exchange completes: the list field clears, the arc disappears, and the answer
+// shows exactly once (thread message; the payload box hides like R1).
+FIXTURES.conversations = conversationsWith([
+  { ...twoConversations.conversations[0], active_exchange_id: '' },
+  twoConversations.conversations[1]
+])
+FIXTURES.thread = {
+  available: true,
+  context_id: 'ctx-abc',
+  count: 2,
+  messages: [
+    { ts: 1_700_000_000, role: 'user', text: QUESTION, task_id: 'task-1' },
+    { ts: 1_700_000_400, role: 'agent', text: REPLY, task_id: 'task-2' }
+  ]
+}
+FIXTURES.exchange = completedExchangeFixture
+const settledAfterAdoption = renderPage()
+assert.equal(arcSpans(settledAfterAdoption).length, 0,
+  'R8: the arc must disappear once active_exchange_id clears')
+assert.equal(payloadReplyBox(settledAfterAdoption, REPLY), null,
+  'R8: no duplicate reply box beside the thread answer')
+assert.equal(countOccurrences(textContent(settledAfterAdoption), REPLY), 2,
+  'R8: the reply lives only in the thread and the progress list')
+
+// R9 — manual adoption: with only a terminal exchange held locally, clicking the row
+// that carries active_exchange_id adopts its in-flight exchange.
+FIXTURES.exchanges = {
+  'xchg-1': completedExchangeFixture,
+  'xchg-2': { ...workingExchangeFixture, exchange_id: 'xchg-2', context_id: 'ctx-def' }
+}
+FIXTURES.conversations = conversationsWith([
+  { ...twoConversations.conversations[0], active_exchange_id: '' },
+  { ...twoConversations.conversations[1], active_exchange_id: 'xchg-2' }
+])
+const beforeClick = renderPage()
+assert.equal(arcSpans(beforeClick).length, 1,
+  'R9: only the listed running row wears the arc before the click')
+const defRow = conversationRows(beforeClick).find(row => textContent(row).includes('ctx-def'))
+assert.ok(defRow, 'R9: the running row must render')
+defRow.props.onClick()
+const manualTree = renderPage()
+assert.ok(find(manualTree, node => node.props && node.props['data-a2a-exchange'] === 'working'),
+  'R9: clicking the row must adopt its exchange view')
+assert.match(textContent(manualTree), /Working…/)
+assert.equal(arcSpans(manualTree).length, 1, 'R9: the adopted row keeps the arc')
+FIXTURES.exchanges = null
+
+// R10 — the adopted exchange id 404s (record gone, e.g. after a gateway restart): the
+// local exchange is dropped silently, no toast fires, and the page keeps rendering.
+FIXTURES.exchangeErrors = { 'xchg-gone': new Error('404: {"detail":"unknown exchange"}') }
+FIXTURES.conversations = conversationsWith([
+  { ...twoConversations.conversations[0], active_exchange_id: 'xchg-gone' },
+  twoConversations.conversations[1]
+])
+FIXTURES.thread = questionThreadFixture
+FIXTURES.exchange = null
+stateValues.clear()
+stateValues.set(1, 'conversations')
+renderPage() // the mount adopts the listed id
+const goneTree = renderPage() // the exchange query answers 404; the clear effect fires
+assert.equal(notifications.length, 0, 'R10: a 404 exchange must not toast an error')
+assert.ok(!find(goneTree, node => node.props && node.props['data-a2a-exchange']),
+  'R10: the dead exchange view must be dropped')
+assert.equal(conversationRows(goneTree).length, 2, 'R10: the page must keep rendering the list')
+const goneRerender = renderPage() // a stale list must not re-adopt the dead id
+assert.ok(!find(goneRerender, node => node.props && node.props['data-a2a-exchange']),
+  'R10: the dead id must not be re-adopted from the stale list')
+FIXTURES.exchangeErrors = null
+
+// R11 — "New conversation" suppresses auto-adoption for the rest of the mount: the
+// listed running exchange must not grab the selection, but clicking its row still adopts.
+FIXTURES.conversations = conversationsWith([
+  { ...twoConversations.conversations[0] }, // nothing running at mount time
+  twoConversations.conversations[1]
+])
+FIXTURES.thread = { available: true, context_id: 'ctx-abc', count: 0, messages: [] }
+FIXTURES.exchange = workingExchangeFixture
+stateValues.clear()
+stateValues.set(1, 'conversations')
+const blankTree = renderPage()
+const newButton = find(blankTree,
+  node => node.type === sdkValues.Button && node.props.children === 'New conversation')
+assert.ok(newButton, 'R11: the new-conversation button must render')
+newButton.props.onClick()
+FIXTURES.conversations = conversationsWith([
+  { ...twoConversations.conversations[0], active_exchange_id: 'xchg-1' },
+  twoConversations.conversations[1]
+])
+const suppressedTree = renderPage()
+assert.ok(!find(suppressedTree, node => node.props && node.props['data-a2a-exchange']),
+  'R11: no exchange view may be adopted after New conversation')
+assert.ok(!textContent(suppressedTree).includes('Working…'), 'R11: no working hint after New conversation')
+assert.ok(!textContent(suppressedTree).includes('Cancel'), 'R11: no cancel button after New conversation')
+assert.ok(!conversationRows(suppressedTree).some(row => row.props.className.includes('bg-(--ui-row-active-background)')),
+  'R11: the selection must stay cleared')
+assert.equal(arcSpans(suppressedTree).length, 1,
+  'R11: the backend-driven arc still marks the running row')
+const listedRow = conversationRows(suppressedTree).find(row => textContent(row).includes('ctx-abc'))
+listedRow.props.onClick()
+const manualAfterNew = renderPage()
+assert.ok(find(manualAfterNew, node => node.props && node.props['data-a2a-exchange'] === 'working'),
+  'R11: clicking the row must still adopt the exchange after New conversation')
+assert.match(textContent(manualAfterNew), /Working…/)
+FIXTURES.exchange = null
+
 process.stdout.write(JSON.stringify({
   plugin: { id: plugin.id, name: plugin.name, version: plugin.version },
   route: route.data.path,
@@ -668,6 +817,11 @@ process.stdout.write(JSON.stringify({
     failedExchange: true,
     replyBoxWhenThreadMissingReply: true,
     selectedRowActiveBand: true,
-    runningArcLifecycle: true
+    runningArcLifecycle: true,
+    activeExchangeAdopted: true,
+    arcClearsWhenListFieldClears: true,
+    manualAdoptOnClick: true,
+    goneExchangeClearedQuietly: true,
+    newConversationSuppressesAdoption: true
   }
 }))

@@ -49,7 +49,7 @@ import {
 import { useEffect, useMemo, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 
-const VERSION = '0.1.1'
+const VERSION = '0.1.2'
 const PLUGIN_ID = 'hermes-a2a-ui'
 const PLUGIN_NAME = 'A2A Console'
 const PLUGIN_ROUTE = '/a2a'
@@ -451,6 +451,14 @@ function describeError(payload, t) {
   return ''
 }
 
+function isNotFound(error) {
+  // ctx.rest surfaces HTTP problems as rejected Errors whose message starts with the
+  // status ("404: ..."); a statusCode property rides along where the bridge keeps it.
+  if (!error) return false
+  if (Number(error.statusCode) === 404) return true
+  return /^404[:\s]/.test(String(error.message || ''))
+}
+
 // --- REST surface ---------------------------------------------------------------
 
 export function createConsoleApi(ctx) {
@@ -795,7 +803,11 @@ function ConversationList({ items, activeId, runningId, onSelect, t }) {
       className: 'space-y-1 p-1',
       children: items.map(item => {
         const selected = item.context_id === activeId
-        const running = Boolean(runningId) && item.context_id === runningId
+        // The arc follows the backend's active_exchange_id (truth that survives a page
+        // remount) or, for a backend without the field, the locally held unfinished
+        // exchange belonging to this conversation.
+        const running = Boolean(item.active_exchange_id) ||
+          (Boolean(runningId) && item.context_id === runningId)
         return jsxs('button', {
           type: 'button',
           onClick: () => onSelect(item.context_id),
@@ -899,6 +911,10 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
     enabled: Boolean(activeId)
   })
   const [exchangeId, setExchangeId] = useState('')
+  // Adoption bookkeeping: "New conversation" suppresses auto-adoption for the rest of
+  // this mount; dead ids are 404'd exchange ids a stale list must not re-adopt.
+  const [suppressAutoAdopt, setSuppressAutoAdopt] = useState(false)
+  const [deadExchanges, setDeadExchanges] = useState(() => new Set())
   const exchangeQuery = useQuery({
     queryKey: [PLUGIN_ID, 'exchange', exchangeId],
     queryFn: () => api.exchange(exchangeId),
@@ -932,6 +948,16 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
     onError: error => notify(error, t('notifyCancelFailed'))
   })
 
+  // Row click: move the selection, and when nothing is running locally adopt the row's
+  // in-flight exchange (the user aimed at a conversation whose call is still going).
+  const selectConversation = contextId => {
+    setActiveId(contextId)
+    if (running) return
+    const item = items.find(entry => entry.context_id === contextId)
+    const adopt = item ? text(item.active_exchange_id) : ''
+    if (adopt && !deadExchanges.has(adopt) && adopt !== exchangeId) setExchangeId(adopt)
+  }
+
   useEffect(() => {
     if (view && TERMINAL_EXCHANGE_STATES.includes(view.state)) {
       queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'conversations'] })
@@ -941,6 +967,30 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
       if (view.context_id && view.context_id !== activeId) setActiveId(view.context_id)
     }
   }, [view, activeId])
+
+  // The page component unmounts on navigation, so exchange state is component memory.
+  // On mount and on every list refresh, adopt the newest conversation that carries a
+  // live active_exchange_id (backend truth) unless one is already held, it is known
+  // dead, or the user started a new conversation this mount.
+  useEffect(() => {
+    if (exchangeId || suppressAutoAdopt) return
+    const item = items.find(entry => {
+      const id = text(entry.active_exchange_id)
+      return id && !deadExchanges.has(id)
+    })
+    if (!item) return
+    setExchangeId(text(item.active_exchange_id))
+    if (!activeId) setActiveId(item.context_id)
+  }, [items, exchangeId, activeId, suppressAutoAdopt, deadExchanges])
+
+  // A 404 for GET /exchanges/{id} (record gone, e.g. after a gateway restart) is not a
+  // user-facing error: drop the dead id silently and remember it so a stale list cannot
+  // re-adopt it into a refetch loop.
+  useEffect(() => {
+    if (!exchangeId || !isNotFound(exchangeQuery.error)) return
+    setDeadExchanges(current => new Set(current).add(exchangeId))
+    setExchangeId('')
+  }, [exchangeQuery.error, exchangeId])
 
   const meta = items.find(item => item.context_id === activeId)
   const inboundConversation = Boolean(meta && meta.direction === 'inbound' && meta.origin !== 'panel')
@@ -974,6 +1024,9 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
             onClick: () => {
               setActiveId('')
               setExchangeId('')
+              // No auto-adoption for the rest of this mount: the user chose a blank
+              // slate. Clicking a conversation row still adopts (see selectConversation).
+              setSuppressAutoAdopt(true)
             },
             children: t('newConversation')
           })
@@ -987,7 +1040,7 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
             className: 'min-h-0',
             children: listQuery.isLoading
               ? jsx(PageSkeleton, {})
-              : jsx(ConversationList, { items, activeId, runningId, onSelect: setActiveId, t })
+              : jsx(ConversationList, { items, activeId, runningId, onSelect: selectConversation, t })
           }),
           jsxs('div', {
             className: 'flex min-h-0 flex-col gap-2',
