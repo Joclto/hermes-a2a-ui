@@ -6,7 +6,8 @@ Conventions:
   threadpool; the event loop is never blocked).
 - Malformed input -> FastAPI's 4xx validation errors. Policy violations -> 400 with a
   reason. Missing resources -> 404. A missing built-in platform plugin -> 200 with
-  ``{"available": false, "reason": ...}`` — never a 500.
+  ``{"available": false, "reason": ...}`` — never a 500. The removed live inbound task
+  endpoints answer the same structured degradation.
 - Peer HTTP statuses are surfaced as structured ``ok: false`` payloads, NOT as 401/429
   responses (the dashboard's own auth layer owns those codes on this mount).
 - No response body, log line, or event ever contains a credential value: peers expose
@@ -23,7 +24,7 @@ from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconn
 from pydantic import BaseModel, Field
 
 from . import PLUGIN_ID, PLUGIN_VERSION, PluginUnavailable
-from . import exchange, localstate, peers, peerhttp, safety, state
+from . import exchange, localstate, peers, peerhttp, peerwire, safety, state
 
 log = logging.getLogger(__name__)
 
@@ -145,11 +146,9 @@ def peer_card(name: str) -> dict:
         raise HTTPException(status_code=400, detail=exc.detail)
     temporary = peers.is_temporary(peer)
     try:
-        from . import a2a_attr, a2a_module
         from .peerhttp import PeerRedirected
 
-        tools = a2a_module("tools")
-        headers = a2a_attr(tools, "_auth_header")(peer.get("auth") or {})
+        headers = peerwire.auth_header(peer.get("auth") or {})
         card = peers.fetch_card(str(peer.get("url") or ""), headers, 15, allow_redirects=not temporary)
     except PeerRedirected as exc:
         return _redirected(exc, {"available": True, "name": name, "reachable": False})
@@ -255,12 +254,12 @@ def rpc(body: RpcBody) -> dict:
     except safety.UrlPolicyError as exc:
         raise HTTPException(status_code=400, detail=exc.detail)
     try:
-        tools, protocol, _security = exchange.preflight()
+        protocol, _security = exchange.preflight()
     except PluginUnavailable as exc:
         return _unavailable(exc)
     request_body = {"jsonrpc": "2.0", "id": protocol.new_task_id(), "method": method,
                     "params": body.params or {}}
-    headers = tools._auth_header(peer.get("auth") or {})
+    headers = peerwire.auth_header(peer.get("auth") or {})
     target_url = str(peer.get("url") or "")
     timeout = min(int(body.timeout), int(peer.get("timeout") or body.timeout))
     started = time.time()
@@ -271,7 +270,7 @@ def rpc(body: RpcBody) -> dict:
             # Operator-entered address: 3xx answers come back structured, never followed.
             resp = peerhttp.post_json(target_url, request_body, headers, max(1, timeout))
         else:
-            resp = tools._http_post_json(target_url, request_body, headers, max(1, timeout))
+            resp = peerwire.http_post_json(target_url, request_body, headers, max(1, timeout))
     except peerhttp.PeerRedirected as exc:
         return _rpc_response_body(None, target_url, method, request_body, exc.status,
                                   (time.time() - started) * 1000, ts,
@@ -327,6 +326,10 @@ def conversation(context_id: str, limit: int = Query(default=200, ge=1, le=200))
 
 
 # --- Tasks --------------------------------------------------------------------------------------
+# Only the peer form is live. The live inbound task store was removed (catalog rule 9:
+# listing/detail/cancel all need the running adapter object and the public plugin surface
+# has no path to it); the routes stay so old clients get the structured degradation
+# instead of a 404.
 
 @router.get("/tasks")
 def tasks(peer: str = "") -> dict:
@@ -339,32 +342,18 @@ def tasks(peer: str = "") -> dict:
             return _unavailable(exc)
         except safety.UrlPolicyError as exc:
             raise HTTPException(status_code=400, detail=exc.detail)
-    try:
-        return localstate.inbound_tasks()
-    except PluginUnavailable as exc:
-        return _unavailable(exc)
+    return localstate.local_tasks()
 
 
 @router.get("/tasks/{task_id}")
 def task_detail(task_id: str) -> dict:
-    try:
-        result = localstate.inbound_task(task_id)
-    except PluginUnavailable as exc:
-        return _unavailable(exc)
-    if not result:
-        raise HTTPException(status_code=404, detail=f"unknown task '{task_id}'")
-    return result
+    return localstate.local_tasks()
 
 
 @router.post("/tasks/{task_id}/cancel")
 def task_cancel(task_id: str) -> dict:
-    try:
-        result = localstate.cancel_inbound_task(task_id)
-    except PluginUnavailable as exc:
-        return _unavailable(exc)
-    if not result:
-        raise HTTPException(status_code=404, detail=f"unknown task '{task_id}'")
-    return result
+    return {"canceled": False, "available": False,
+            "reason": localstate.LOCAL_TASKS_UNAVAILABLE_REASON}
 
 
 # --- Audit ---------------------------------------------------------------------------------------

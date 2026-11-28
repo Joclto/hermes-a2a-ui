@@ -4,7 +4,9 @@ The plugin's router is assembled in ``routes.py``; ``plugin_api.py`` (the file t
 dashboard actually imports) only exposes that router. All access to the built-in
 ``plugins.platforms.a2a`` code is lazy and centralized here, so every endpoint can
 degrade to ``{"available": false, "reason": ...}`` instead of a 500 when the
-platform plugin (or one of its functions) is missing.
+platform plugin (or one of its functions) is missing. Only the platform plugin's
+public (non-underscore) names are touched; the private peer-wire helpers it does not
+expose are re-implemented in ``peerwire.py`` (catalog rule 9).
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from __future__ import annotations
 import importlib
 
 PLUGIN_ID = "hermes-a2a-ui"
-PLUGIN_VERSION = "0.1.4"
+PLUGIN_VERSION = "0.2.0"
 
 # Where the built-in A2A platform plugin lives inside a Hermes checkout/install.
 A2A_PLUGIN_PACKAGE = "plugins.platforms.a2a"

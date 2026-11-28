@@ -44,29 +44,41 @@ def test_exchange_registry_cap(console, peer_config, monkeypatch):
 
 
 def test_degrades_when_builtin_plugin_unimportable(console, peer_config, monkeypatch):
+    """Endpoints that still need the built-in A2A platform modules degrade to
+    ``available: false`` with a reason; the plugin-own surfaces (config-backed peer
+    listing, the local audit file, the removed-store degradation) answer normally
+    without it — 0.2.0 reads config through the public ``hermes_cli.config`` and does
+    its own peer wire, so only the shared protocol/security surfaces depend on the
+    built-in plugin."""
     for short in ("tools", "protocol", "security"):
         monkeypatch.setitem(sys.modules, f"plugins.platforms.a2a.{short}", None)
     client = console.client
-    checks = [
-        ("GET", "/peers", None),
+    degrading = [
         ("GET", "/status", None),
-        ("GET", "/peers/alpha/card", None),
+        ("GET", "/card", None),
         ("POST", "/call", {"peer": "alpha", "message": "hi"}),
         ("POST", "/rpc", {"peer": "alpha", "method": "GetTask", "params": {}}),
-        ("GET", "/tasks", None),
         ("GET", "/conversations", None),
-        ("GET", "/audit?limit=10", None),
     ]
-    for method, path, body in checks:
+    for method, path, body in degrading:
         response = client.get(path) if method == "GET" else client.post(path, json=body)
         assert response.status_code == 200, f"{method} {path} -> {response.status_code}"
         payload = response.json()
-        if path == "/audit?limit=10":
-            continue  # audit reads the local file directly and needs no built-in module
         assert payload.get("available") is False, f"{method} {path} did not degrade: {payload}"
         assert payload.get("reason")
     status = client.get("/status").json()
     assert status["platform_plugin_available"] is False
+    # Plugin-own surfaces keep answering without the built-in plugin (no network here:
+    # the listing reads config, the audit tail reads the local file, and the no-peer
+    # /tasks form carries the structural removed-store degradation either way).
+    listing = client.get("/peers").json()
+    assert listing["available"] is True
+    assert listing["count"] == 2
+    audit = client.get("/audit?limit=10").json()
+    assert audit["available"] is True
+    tasks = client.get("/tasks").json()
+    assert tasks["available"] is False
+    assert tasks["reason"]
 
 
 def test_audit_reads_without_builtin_plugin(console, monkeypatch):

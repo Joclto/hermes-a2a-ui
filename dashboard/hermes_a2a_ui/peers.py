@@ -33,12 +33,11 @@ def probe_budget() -> float:
 
 
 def configured_peer_entries() -> dict[str, dict]:
-    """``a2a_agents`` from config, via the built-in tools' reader (never parsed here)."""
-    from . import a2a_attr, a2a_module
+    """``a2a_agents`` from config, via this plugin's own reader over
+    ``hermes_cli.config`` (never parsed twice, never mutated)."""
+    from . import peerwire
 
-    tools = a2a_module("tools")
-    reader = a2a_attr(tools, "_configured_peers")
-    entries = reader() or {}
+    entries = peerwire.configured_peers() or {}
     return entries if isinstance(entries, dict) else {}
 
 
@@ -61,12 +60,13 @@ def is_temporary(peer: dict) -> bool:
 
 
 def resolve_peer_ref(peer_ref: str) -> dict:
-    """Name -> configured peer dict (via the built-in resolver); URL -> a token-less peer.
+    """Name -> configured peer dict (this plugin's own resolver over ``hermes_cli.config``,
+    same semantics as the built-in one); URL -> a token-less peer.
 
-    Raises :class:`PluginUnavailable` if the built-in plugin is missing and ``KeyError``
+    Raises :class:`PluginUnavailable` if Hermes config is unreadable and ``KeyError``
     for an unknown peer name; both are the caller's business.
     """
-    from . import a2a_attr, a2a_module
+    from . import peerwire
     from .safety import UrlPolicyError, guard_temporary_url
 
     ref = (peer_ref or "").strip()
@@ -78,9 +78,7 @@ def resolve_peer_ref(peer_ref: str) -> dict:
     if "://" in ref:
         # Any other absolute scheme is a URL the policy forbids, not a peer name.
         guard_temporary_url(ref)
-    tools = a2a_module("tools")
-    resolver = a2a_attr(tools, "_resolve_peer")
-    peer = resolver(ref)
+    peer = peerwire.resolve_peer(ref)
     if not peer or not peer.get("url"):
         raise KeyError(ref)
     peer = dict(peer)
@@ -114,19 +112,18 @@ def error_kind(exc: Exception) -> tuple[str, str]:
 
 
 def fetch_card(url: str, headers: dict, timeout: float, allow_redirects: bool = True) -> dict:
-    """Agent Card via the built-in fetcher (v1.0 path with the v0.2 alias fallback).
-    Temporary addresses must pass ``allow_redirects=False``: the fetch then runs through
-    the module-local no-redirect twin in :mod:`hermes_a2a_ui.peerhttp`."""
+    """Agent Card via this plugin's fetcher (v1.0 path with the v0.2 alias fallback, the
+    same paths as the built-in fetcher). Temporary addresses must pass
+    ``allow_redirects=False``: the fetch then runs through the module-local no-redirect
+    twin in :mod:`hermes_a2a_ui.peerhttp`."""
     capped = max(1, min(int(timeout), _CARD_TIMEOUT_CAP))
     if not allow_redirects:
         from . import peerhttp
 
         return peerhttp.fetch_card(url, headers or {}, capped)
-    from . import a2a_attr, a2a_module
+    from . import peerwire
 
-    tools = a2a_module("tools")
-    fetcher = a2a_attr(tools, "_fetch_card")
-    return fetcher(url, headers or {}, capped)
+    return peerwire.fetch_card(url, headers or {}, capped)
 
 
 def card_summary(url: str, card: Any) -> dict:
@@ -192,12 +189,12 @@ def protocol_version_of(card: Any) -> "str | list[str] | None":
 
 
 def rpc_url_for(base_url: str, card: Any) -> str:
-    """JSONRPC interface address via the built-in selector (card interface > card url > base)."""
+    """JSONRPC interface address (card interface > card url > base), the built-in
+    selector's rule implemented in :mod:`hermes_a2a_ui.peerwire`."""
     try:
-        from . import a2a_attr, a2a_module
+        from . import peerwire
 
-        tools = a2a_module("tools")
-        return str(a2a_attr(tools, "_rpc_url")(base_url, card))
+        return peerwire.rpc_url(base_url, card)
     except Exception:
         return (base_url or "").rstrip("/")
 
@@ -262,15 +259,12 @@ def card_findings(card: Any) -> list[dict]:
 
 def peer_probe(name: str, entry: dict, remaining_seconds: float) -> dict:
     """One peer probe: card fetch with the peer's own credentials, bounded by the budget."""
-    headers_dict = {}
     try:
-        from . import a2a_attr, a2a_module
+        from . import peerwire
 
-        tools = a2a_module("tools")
-        auth_header = a2a_attr(tools, "_auth_header")
-        headers_dict = auth_header(entry.get("auth") or {})
+        headers_dict = peerwire.auth_header(entry.get("auth") or {})
     except Exception:
-        pass  # probe without credentials rather than fail the listing
+        headers_dict = {}  # probe without credentials rather than fail the listing
     url = str(entry.get("url") or "")
     timeout = max(1, min(int(entry.get("timeout") or 30), _CARD_TIMEOUT_CAP, max(1.0, remaining_seconds)))
     started = time.time()

@@ -69,7 +69,7 @@ def test_desktop_plugin_registers_native_surfaces_and_renders_all_states():
     assert completed.returncode == 0, completed.stderr or completed.stdout
     result = json.loads(completed.stdout)
 
-    assert result["plugin"] == {"id": "hermes-a2a-ui", "name": "A2A Console", "version": "0.1.4"}
+    assert result["plugin"] == {"id": "hermes-a2a-ui", "name": "A2A Console", "version": "0.2.0"}
     assert result["route"] == "/a2a"
     assert result["sidebar"] == {"path": "/a2a", "label": "A2A", "codicon": "comment-discussion"}
     assert result["palette"] == {
@@ -151,6 +151,7 @@ def test_desktop_plugin_registers_native_surfaces_and_renders_all_states():
         "localeSwitchWhileRunning": True,
         "firstSyncRetriesQuietly": True,
         "pollStopsWithoutFetch": True,
+        "localTasksDegraded": True,
     }
 
 
@@ -184,7 +185,8 @@ def test_desktop_plugin_version_matches_the_package():
     manifest = json.loads((ROOT / "dashboard" / "manifest.json").read_text(encoding="utf-8"))
     package_init = (ROOT / "dashboard" / "hermes_a2a_ui" / "__init__.py").read_text(encoding="utf-8")
 
-    assert re.search(r"^version:\s*0\.1\.4\s*$", plugin_yaml, re.MULTILINE)
-    assert manifest["version"] == "0.1.4"
-    assert 'PLUGIN_VERSION = "0.1.4"' in package_init
-    assert "const VERSION = '0.1.4'" in source
+    assert re.search(r"^version:\s*0\.2\.0\s*$", plugin_yaml, re.MULTILINE)
+    assert 'requires_hermes: ">=0.21.6"' in plugin_yaml
+    assert manifest["version"] == "0.2.0"
+    assert 'PLUGIN_VERSION = "0.2.0"' in package_init
+    assert "const VERSION = '0.2.0'" in source

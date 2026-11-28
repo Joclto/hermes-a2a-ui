@@ -1,11 +1,14 @@
 """Phase-3 regressions: /status port fallback chain (A), protocol-version resolution
 (B), and the v1.0 card validation false positive (C). Each fix mirrors how the built-in
-adapter / real v1.0 peers actually expose these values.
+adapter / real v1.0 peers actually expose these values. Since 0.2.0 the port chain has
+no ``adapter`` rung (catalog rule 9: no private adapter access) and connection truth
+comes from the public ``gateway.status`` runtime record.
 """
 
 from __future__ import annotations
 
-from types import SimpleNamespace
+import json
+from datetime import UTC, datetime
 
 from conftest import assert_no_tokens
 from fake_peer import FakePeer
@@ -19,16 +22,35 @@ def _status(console) -> dict:
 
 # --- A: /status port + port_source -------------------------------------------------
 
-def test_port_source_adapter(console, inbound_tokens, monkeypatch):
+def test_port_chain_has_no_adapter_rung_and_connection_from_runtime(console, inbound_tokens,
+                                                                    monkeypatch, isolated_hermes_home):
+    """0.2.0: the adapter object is gone (catalog rule 9) — the port chain is
+    ``env -> config -> default`` and connection truth comes only from the public
+    ``gateway.status`` runtime record, never a running adapter."""
     from hermes_a2a_ui import localstate
 
-    adapter = SimpleNamespace(port=9911, is_connected=True, host="127.0.0.1",
-                              agent_name="test-agent")
-    monkeypatch.setattr(localstate, "running_adapter", lambda: adapter)
+    # A "running adapter" monkeypatch target must not exist anymore.
+    assert not hasattr(localstate, "running_adapter")
+    # With no runtime record and no port configured: null connection, null port.
+    payload = _status(console)
+    assert payload["adapter_connected"] is None
+    assert payload["adapter_state_source"] == "missing"
+    assert payload["port"] is None
+    assert payload["port_source"] is None
+    # The runtime record (fresh, a2a connected) is the only thing that flips the boolean.
+    record = {
+        "kind": "hermes-gateway", "pid": 1, "argv": [], "start_time": 1,
+        "gateway_state": "running", "exit_reason": None, "restart_requested": False,
+        "active_agents": 0,
+        "updated_at": datetime.now(UTC).isoformat(),
+        "platforms": {"a2a": {"state": "connected", "needs_attention": False,
+                              "updated_at": datetime.now(UTC).isoformat(), "writer_pid": 1}},
+    }
+    (isolated_hermes_home / "gateway_state.json").write_text(json.dumps(record), encoding="utf-8")
     payload = _status(console)
     assert payload["adapter_connected"] is True
-    assert payload["port"] == 9911
-    assert payload["port_source"] == "adapter"
+    assert payload["adapter_state_source"] == "runtime_status"
+    assert payload["port_source"] != "adapter"  # the rung is gone; env/config/default only
     assert_no_tokens(console.client.get("/status").text)
 
 

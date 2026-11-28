@@ -142,7 +142,11 @@ def console(isolated_hermes_home):
 
 @pytest.fixture
 def peer_config(monkeypatch):
-    """Two configured peers: alpha (bearer token) and beta (no auth). Returns the dict."""
+    """Two configured peers: alpha (bearer token) and beta (no auth). Returns the dict.
+
+    Patches both readers of the config: the built-in tools' private reader (parity tests
+    still compare against it) and this plugin's own ``peerwire.load_config`` (the public
+    surface the backend actually reads through)."""
     config = {
         "a2a_agents": {
             "alpha": {"url": "http://alpha.example.com:9001", "auth": {"type": "bearer", "token": TOKEN_ALPHA},
@@ -152,6 +156,9 @@ def peer_config(monkeypatch):
     }
     tools = a2a("tools")
     monkeypatch.setattr(tools, "_load_config", lambda: config)
+    from hermes_a2a_ui import peerwire
+
+    monkeypatch.setattr(peerwire, "load_config", lambda: config)
     return config
 
 

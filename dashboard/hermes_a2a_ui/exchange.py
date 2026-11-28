@@ -1,10 +1,13 @@
 """Panel-initiated exchanges with A2A peers (``POST /call`` and friends).
 
-Semantics deliberately mirror the built-in client tool path (``tools._send_task``):
+Semantics deliberately mirror the built-in client tool's send path:
 outbound text goes through ``security.redact_outbound``, the send and the reply go
 through ``security.audit`` and ``protocol.persist_message``, and the shared protocol
-metrics are counted. Two compat-safe markers distinguish panel-initiated records
-without changing any built-in signature (documented in ``docs/architecture.md``):
+metrics are counted. The private peer-wire plumbing (auth header, card fetch, RPC URL
+selection, blocking POST) comes from this plugin's own :mod:`hermes_a2a_ui.peerwire`
+copies of the built-in helpers (catalog rule 9: public names only). Two compat-safe
+markers distinguish panel-initiated records without changing any built-in signature
+(documented in ``docs/architecture.md``):
 
 - audit records written here carry a ``"[hermes-a2a-ui] "`` summary prefix;
 - persisted user entries carry ``input_id="hermes-a2a-ui:<exchange_id>"`` (the existing
@@ -81,7 +84,7 @@ class ExchangeFailed(Exception):
 def _modules():
     from . import a2a_module
 
-    return a2a_module("tools"), a2a_module("protocol"), a2a_module("security")
+    return a2a_module("protocol"), a2a_module("security")
 
 
 def preflight() -> tuple:
@@ -108,13 +111,14 @@ def _transition(rec):
 
 def start_exchange(peer_ref: str, peer: dict, message: str, context_id: str) -> dict:
     """Enqueue one exchange and return its immediate view (``exchange_id`` etc.)."""
+    from . import peerwire
     from . import state
 
-    tools, protocol, _security = _modules()
+    protocol, _security = _modules()
     label = peer_label(peer, peer_ref)
     task_id = protocol.new_task_id()
     rec = state.ExchangeRecord(label, message, context_id or protocol.new_context_id(), task_id)
-    rec._headers = tools._auth_header(peer.get("auth") or {})
+    rec._headers = peerwire.auth_header(peer.get("auth") or {})
     state.exchanges.add(rec)
     state.hub.publish("task.update", {"exchange_id": rec.exchange_id, "state": rec.state, "peer": label})
     threading.Thread(target=_run, args=(rec, peer_ref, peer, message),
@@ -137,9 +141,10 @@ def _run(rec, peer_ref: str, peer: dict, message: str) -> None:
 
 
 def _run_inner(rec, peer_ref: str, peer: dict, message: str) -> None:
+    from . import peerwire
     from . import state
 
-    tools, protocol, security = _modules()
+    protocol, security = _modules()
     with _transition(rec) as target:
         if target is None:
             return
@@ -148,7 +153,7 @@ def _run_inner(rec, peer_ref: str, peer: dict, message: str) -> None:
 
     label = peer_label(peer, peer_ref)
     base_url = str(peer.get("url") or "")
-    headers = tools._auth_header(peer.get("auth") or {})
+    headers = peerwire.auth_header(peer.get("auth") or {})
     rec._headers = headers
     timeout = int(peer.get("timeout") or 120)
     # Operator-entered temporary targets (URL form) never follow redirects: every request
@@ -163,20 +168,20 @@ def _run_inner(rec, peer_ref: str, peer: dict, message: str) -> None:
         if no_redirect:
             card = peerhttp.fetch_card(base_url, headers, min(timeout, 30))
         else:
-            card = tools._fetch_card(base_url, headers, min(timeout, 30))
+            card = peerwire.fetch_card(base_url, headers, min(timeout, 30))
     except PeerRedirected:
         raise  # _run turns this into the structured redirect result
     except Exception:
-        card = None  # best-effort, exactly like the built-in tools; plain message/send at base url
+        card = None  # best-effort, exactly like the built-in send; plain message/send at base url
     rec._card = card if isinstance(card, dict) else None
-    rpc_url = tools._rpc_url(base_url, rec._card)
+    rpc_url = peerwire.rpc_url(base_url, rec._card)
     rec._rpc_url = rpc_url
-    iface = tools._select_jsonrpc_interface(rec._card)
+    iface = peerwire.select_jsonrpc_interface(rec._card)
     tenant = str(iface["tenant"]) if iface and iface.get("tenant") else str(peer.get("tenant") or "")
 
     ctx = rec.context_id or protocol.new_context_id()
     rec.context_id = ctx
-    # Same semantic steps as tools._send_task: redact -> audit -> persist -> metrics.
+    # Same semantic steps as the built-in send: redact -> audit -> persist -> metrics.
     # Additionally, any *known* credential value typed into the panel is masked before the
     # text reaches the peer, the audit log, or the conversation file.
     safe_message = security.redact_outbound(message)
@@ -209,13 +214,15 @@ def _run_inner(rec, peer_ref: str, peer: dict, message: str) -> None:
 
 
 def _blocking_send(rec, rpc_url, rpc_body, headers, timeout) -> tuple:
-    """One blocking ``SendMessage`` — mirrors the tail of ``tools._send_task``."""
-    tools, protocol, _security = _modules()
+    """One blocking ``SendMessage`` — mirrors the tail of the built-in send."""
+    from . import peerwire
+
+    protocol, _security = _modules()
     try:
         if rec._no_redirect:
             resp = peerhttp.post_json(rpc_url, rpc_body, headers, timeout)
         else:
-            resp = tools._http_post_json(rpc_url, rpc_body, headers, timeout)
+            resp = peerwire.http_post_json(rpc_url, rpc_body, headers, timeout)
     except PeerRedirected:
         raise  # structured redirect result (temporary targets only)
     except urllib.error.HTTPError as exc:
@@ -225,7 +232,7 @@ def _blocking_send(rec, rpc_url, rpc_body, headers, timeout) -> tuple:
         raise ExchangeFailed(*_urlopen_error(exc), http_status=0) from exc
     except (TimeoutError, socket.timeout) as exc:
         raise ExchangeFailed("timeout", "peer request timed out", 0) from exc
-    except ValueError as exc:  # json.JSONDecodeError from tools._http_post_json
+    except ValueError as exc:  # json.JSONDecodeError from the blocking POST
         raise ExchangeFailed("bad_response", f"peer returned an unreadable response ({exc.__class__.__name__})",
                              200) from exc
     except OSError as exc:
@@ -238,18 +245,19 @@ def _blocking_send(rec, rpc_url, rpc_body, headers, timeout) -> tuple:
         message = detail.get("message", detail) if isinstance(detail, dict) else str(detail)
         raise ExchangeFailed("peer_error", f"Peer returned an error: {message}", 200)
     payload = protocol.unwrap_send_message_response(resp.get("result", {}))
-    reply, artifacts = _extract_reply(payload, tools, protocol)
+    reply, artifacts = _extract_reply(payload, protocol)
     state_raw = (payload.get("status") or {}).get("state", "") if isinstance(payload, dict) else ""
     remote_id = str(payload.get("id") or "") if isinstance(payload, dict) else ""
     reply_ctx = str(payload.get("contextId") or "") if isinstance(payload, dict) else ""
     return normalize_peer_state(state_raw), reply, artifacts, reply_ctx, remote_id
 
 
-def _extract_reply(payload: Any, tools, protocol) -> tuple[str, list[str]]:
-    """Reply text + artifact texts from a Task/Message result (built-in extraction order)."""
+def _extract_reply(payload: Any, protocol) -> tuple[str, list[str]]:
+    """Reply text + artifact texts from a Task/Message result (built-in extraction order,
+    via the built-in public ``protocol.*`` primitives)."""
     if not isinstance(payload, dict):
         return (str(payload) if payload is not None else ""), []
-    reply = tools._reply_text_from_result(payload)
+    reply = _reply_text_from_result(payload, protocol)
     artifacts = []
     for artifact in payload.get("artifacts") or []:
         if isinstance(artifact, dict):
@@ -259,12 +267,25 @@ def _extract_reply(payload: Any, tools, protocol) -> tuple[str, list[str]]:
     return reply, artifacts
 
 
+def _reply_text_from_result(result: Any, protocol) -> str:
+    """The built-in reply-extraction semantics over public ``protocol.*`` names: unwrap, artifacts first (final output), then status message (interim/clarify),
+    else the bare Message."""
+    result = protocol.unwrap_send_message_response(result)
+    if not isinstance(result, dict):
+        return str(result)
+    for artifact in result.get("artifacts", []) or []:
+        txt = protocol.extract_text(artifact)
+        if txt:
+            return txt
+    return protocol.extract_text((result.get("status", {}) or {}).get("message") or result)
+
+
 def _stream_send(rec, rpc_url, rpc_body, timeout) -> tuple:
     """``SendStreamingMessage`` over SSE; each status update becomes a progress event.
     Stream closure signals the terminal state (v1.0 §streaming)."""
     from . import state
 
-    _tools, protocol, _security = _modules()
+    protocol, _security = _modules()
     stream_body = dict(rpc_body, method=STREAM_RPC_METHOD)
     request = urllib.request.Request(
         rpc_url,
@@ -466,13 +487,15 @@ def cancel_exchange(exchange_id: str) -> Optional[dict]:
     if rec._rpc_url and rec._remote_task_id and isinstance(rec._card, dict):
         remote_attempted = True
         try:
-            tools, protocol, _security = _modules()
+            from . import peerwire
+
+            protocol, _security = _modules()
             body = {"jsonrpc": "2.0", "id": protocol.new_task_id(), "method": "CancelTask",
                     "params": {"id": rec._remote_task_id, "taskId": rec._remote_task_id}}
             if rec._no_redirect:
                 peerhttp.post_json(rec._rpc_url, body, rec._headers, CANCEL_TIMEOUT)
             else:
-                tools._http_post_json(rec._rpc_url, body, rec._headers, CANCEL_TIMEOUT)
+                peerwire.http_post_json(rec._rpc_url, body, rec._headers, CANCEL_TIMEOUT)
         except Exception:
             log.debug("hermes-a2a-ui: remote tasks/cancel failed (ignored)", exc_info=True)
 

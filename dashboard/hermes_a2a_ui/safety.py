@@ -35,22 +35,18 @@ class UrlPolicyError(Exception):
         self.detail = detail
 
 
-def _is_loopback_host(host: str) -> bool:
-    """Loopback classification for a URL hostname; falls back to a strict literal check
-    (fewer hosts count as loopback -> more hosts get the SSRF check) if Hermes' helper
-    is unavailable."""
+def is_loopback_host(host: str) -> bool:
+    """Loopback classification for a URL hostname, standard-library only (the loopback
+    classification Hermes uses for its own bypass decisions, re-implemented locally): ``localhost`` or any ``ipaddress`` loopback literal, after stripping
+    brackets and one trailing dot. Deliberately strict — a name that is not recognizably
+    loopback is treated as remote and still gets the SSRF check."""
+    candidate = str(host or "").strip().lower().rstrip(".").strip("[]")
+    if candidate == "localhost":
+        return True
     try:
-        from agent.proxy_bypass import is_loopback_host
-
-        return bool(is_loopback_host(host))
-    except Exception:
-        candidate = (host or "").strip().lower().rstrip(".").strip("[]")
-        if candidate == "localhost":
-            return True
-        try:
-            return ipaddress.ip_address(candidate).is_loopback
-        except ValueError:
-            return False
+        return ipaddress.ip_address(candidate).is_loopback
+    except ValueError:
+        return False
 
 
 def guard_temporary_url(url: str) -> None:
@@ -67,7 +63,7 @@ def guard_temporary_url(url: str) -> None:
     host = parsed.hostname or ""
     if not host:
         raise UrlPolicyError("url has no host")
-    if _is_loopback_host(host):
+    if is_loopback_host(host):
         return
     ok = False
     try:
@@ -94,10 +90,9 @@ def known_secrets() -> list[str]:
     """
     secrets: set[str] = set()
     try:
-        from . import a2a_attr, a2a_module
+        from . import peerwire
 
-        tools = a2a_module("tools")
-        peers = a2a_attr(tools, "_configured_peers")() or {}
+        peers = peerwire.configured_peers() or {}
         for entry in peers.values():
             if not isinstance(entry, dict):
                 continue
