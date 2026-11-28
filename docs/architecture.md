@@ -93,7 +93,7 @@ A missing built-in plugin gets **200** with `available: false` — never a 500.
 | `POST /rpc` | body `{peer\|url, method, params, timeout?}`: raw JSON-RPC console. Configured peers get their auth header injected; `url` targets get none and never follow redirects (3xx → structured `ok: false` + `redirect: {status, location_host}`, also recorded in the traffic ring). Only whitelisted A2A JSON-RPC methods are allowed (SendMessage/message/send, GetTask, ListTasks, CancelTask, push-config CRUD); streaming methods are refused with a pointer to `/call`. Request+response land in the traffic ring (masked). Peer HTTP statuses are returned as structured `ok: false` + `http_status` payloads — never as 401/429 responses (the dashboard auth layer owns those codes on this mount) |
 | `GET /traffic?limit=` | Panel-initiated traffic ring (default cap 200, `HERMES_A2A_UI_TRAFFIC_LIMIT`): `ts`, `target`, `method`, `http_status`, `latency_ms`, `request`, `response`, `findings` |
 | `DELETE /traffic` | Clears the ring |
-| `GET /conversations` | Persisted conversations: `context_id`, `message_count`, `first_ts`/`last_ts`, `direction` (from the audit record matching the first message's task id; null when unknown), `peer` (same inference; null when unknown), `origin` (`"panel"` when the first user entry carries the console marker, else null) |
+| `GET /conversations` | Persisted conversations: `context_id`, `message_count`, `first_ts`/`last_ts`, `direction` (from the audit record matching the first message's task id; null when unknown), `peer` (same inference; null when unknown), `origin` (`"panel"` when the first user entry carries the console marker, else null), `active_exchange_id` (the newest non-terminal console exchange on this conversation's context, `""` when none — the field a remounting panel reads to re-adopt an in-flight call; it is an id only, never message content) |
 | `GET /conversations/{context_id}?limit=` | One conversation, chronological, default last 200 |
 | `GET /tasks?peer=` | Without `peer`: the **live adapter's** task store (rendered via `protocol.TaskStore.to_task`); no instance resolvable → `{"available": false, "reason": ...}`, never fabricated. With `peer`: the peer's `ListTasks` when its card advertises a JSONRPC interface |
 | `GET /tasks/{task_id}` | One task from the live store (404 when unknown) |
@@ -269,7 +269,7 @@ the two remediation steps with a Retry button.
 | Tab | Contents |
 |---|---|
 | Overview | one card per configured peer (status dot, latency, protocol version, card name, token state, capability tags, findings) + re-probe; selecting a peer drives the other tabs; local inbound detail (adapter state, task-store stats, metrics, console counters); empty state explains `a2a_agents` |
-| Conversations | persisted conversation list (context id, peer, message count, last time, origin badge panel/agent/inbound; the selected row paints the native active band, a row with an unfinished exchange wears the running arc — see below) beside the thread and composer; the role-labeled thread renders whenever a conversation is selected — also while an exchange runs and after it ends; Enter sends (IME-safe via `isSubmitEnter`), Shift+Enter breaks; a running exchange shows live progress with cancel; `input-required` prompts to continue; starting a new conversation clears the selection; continuing an inbound-originated conversation shows a warning first |
+| Conversations | persisted conversation list (context id, peer, message count, last time, origin badge panel/agent/inbound; the selected row paints the native active band, a row with an unfinished exchange wears the running arc — see below) beside the thread and composer; the role-labeled thread renders whenever a conversation is selected — also while an exchange runs and after it ends; Enter sends (IME-safe via `isSubmitEnter`), Shift+Enter breaks; a running exchange shows live progress with cancel; `input-required` prompts to continue; starting a new conversation clears the selection and suppresses auto-adoption for the rest of the mount; continuing an inbound-originated conversation shows a warning first |
 | Tasks | the local inbound task table (id, state, created, reply summary) with raw JSON and cancel; a toggle to the selected peer's `ListTasks` appears only when its card advertises a JSONRPC interface; an unreachable adapter honestly shows `available: false` with its reason |
 | Agent card | the selected peer's card summary (name, description, address, protocol version and interfaces, capabilities, auth requirement, skills), the v1.0 findings list, copyable raw JSON, and a discover-by-URL dialog (fetch + findings, nothing saved) |
 | Traffic | panel-initiated records (time, target, method, HTTP status, latency) with expandable, copyable request/response JSON, a clear button, and the raw-request form (configured peer or manual URL target, method dropdown limited to the backend whitelist, params JSON) |
@@ -292,10 +292,30 @@ the thread query is refetched (the worker persists the question right after the 
 /call` response), and when the exchange reaches a terminal state the conversation list
 and the thread are refetched (the agent reply lands there).
 
+**Adopting in-flight exchanges on remount.** The page component unmounts on navigation
+(only title-bar slots stay mounted), so `exchangeId`/`activeId` are component memory and
+an in-flight call would otherwise be forgotten: the exchange keeps running in the
+gateway, but a remounted tab would neither draw the arc nor poll it. The backend closes
+the gap: every `GET /conversations` row carries `active_exchange_id` (the newest
+non-terminal console exchange on that context). On mount, and on every subsequent list
+refresh, the conversations tab adopts the newest row that carries a live id when nothing
+is held locally — the exchange view, the working hint, the cancel button and the
+progress polling all resume. Clicking a row that carries a live id adopts it too, as
+long as no exchange is running locally. Two guards keep this honest: pressing "New
+conversation" suppresses auto-adoption for the rest of the mount (a row click still
+adopts), and a `404` from `GET /exchanges/{id}` (record gone, e.g. after a gateway
+restart) is not a user-facing error — the dead id is dropped silently, remembered for
+the mount, and never re-adopted from a stale list. The field carries the exchange id
+only; no message content rides with it.
+
 **Session-list row styling (app-global classes).** The selected row paints the theme band
 `bg-(--ui-row-active-background)` — the same token the native session list uses — instead
-of an outline. While the selected exchange is unfinished, its row (a `relative` rounded
-container) renders `<span aria-hidden="true" className="arc-border arc-row" />`, reusing
+of an outline. A row wears the running arc when either (a) the backend marked it with a
+non-empty `active_exchange_id` (truth that survives a page remount and a backend restart
+window), or (b) the locally held exchange is unfinished and belongs to that row —
+condition (b) keeps the arc working against a backend that does not send the field yet.
+The row (a `relative` rounded container) renders
+`<span aria-hidden="true" className="arc-border arc-row" />`, reusing
 the application's own global stylesheet classes verbatim (`.arc-border`,
 `.arc-border.arc-row`, `@keyframes arc-border`). Those classes are app internals, **not**
 SDK exports: if a future app release renames or removes them, the arc simply stops
@@ -316,7 +336,9 @@ automatic link opening. React Query (`useQuery`/`useMutation`) owns fetching:
   invalidate/refetch) or on events.
 - A running exchange is primarily driven by the push event; REST polling is the fallback
   and runs **only** while the exchange is unfinished (`refetchInterval` 1 s, stops at a
-  terminal state). Actions (send, cancel, raw request, clear, discover) use
+  terminal state). Re-adopting an in-flight exchange after a remount rides the existing
+  `GET /conversations` refreshes (`active_exchange_id`) — no extra polling is added.
+  Actions (send, cancel, raw request, clear, discover) use
   `useMutation`; failures surface through the app's notification mechanism
   (`host.notifyError`) with token-free text (the backend masks before responding).
 - Peer data from the shared card query (Card tab + Tasks tab peer toggle) dedupes
@@ -369,9 +391,11 @@ app — the same shape as the dashboard mount. Isolation:
   splicing, no JSX syntax), a Node `vm` registration + render smoke
   (`tests/desktop_plugin_smoke.mjs` runs the uncompiled plugin against a stub SDK and
   asserts the registrations, the locale-switch re-registration, the en/zh vocabulary
-  parity, the REST surface, and four rendered page states with untrusted text staying
-  text), and a version-consistency check. `scripts/test.ps1` runs pytest (which includes
-  these) and then re-runs the Node harness directly; Node must be on PATH.
+  parity, the REST surface, and the rendered page states: loading, backend-down, empty,
+  populated, the exchange lifecycle, and remount adoption of in-flight exchanges — with
+  untrusted text staying text), and a version-consistency check. `scripts/test.ps1` runs
+  pytest (which includes these) and then re-runs the Node harness directly; Node must be
+  on PATH.
 
 ## Known limitations
 
