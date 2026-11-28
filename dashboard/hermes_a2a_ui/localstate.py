@@ -167,8 +167,8 @@ def platform_enabled() -> bool:
 
 
 def _agent_name() -> Optional[str]:
-    """The card name the built-in adapter serves (same semantics, re-implemented locally):
-    re-implemented locally): the scoped ``A2A_AGENT_NAME``, else ``hermes-<hostname>``.
+    """The card name the built-in adapter serves (same semantics, re-implemented
+    locally): the scoped ``A2A_AGENT_NAME``, else ``hermes-<hostname>``.
     ``None`` when neither is resolvable."""
     name = _scoped_secret("A2A_AGENT_NAME").strip()
     if name:
