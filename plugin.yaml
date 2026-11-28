@@ -1,11 +1,12 @@
 manifest_version: 1
 name: hermes-a2a-ui
 label: A2A Console
-version: 0.1.4
+version: 0.2.0
+requires_hermes: ">=0.21.6"
 description: >
   A console for the built-in A2A (Agent-to-Agent) platform: inspect configured
   peers and their Agent Cards, call peers from a dashboard panel with the same
-  redaction, audit, and persistence semantics as the built-in tools, watch the
-  local inbound task store, and browse persisted conversations and the audit
-  log. This plugin ships no tools, hooks, or commands of its own.
+  redaction, audit, and persistence semantics as the built-in tools, list a
+  peer's tasks, and browse persisted conversations and the audit log. This
+  plugin ships no tools, hooks, or commands of its own.
 author: Joclto
