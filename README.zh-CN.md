@@ -48,8 +48,8 @@
 
 对端相关功能依赖 Hermes 自带的 A2A 平台插件；缺失时相关接口降级为
 `{"available": false}`，不会报 500。**无需安装任何 Python 依赖** —— 后端只用 Hermes
-提供的 FastAPI 和标准库。插件触及 Hermes 的全部接口都在官方公开插件 API 清单上
-（目录规则 9），由 `hermes plugins validate` 校验。
+提供的 FastAPI 和标准库。插件触及 Hermes 核心的接口都在官方公开插件 API 清单上
+（目录规则 9，由 `hermes plugins validate` 校验）；对自带的 A2A 平台插件只调用其中不带下划线的名字。
 
 桌面半边（`desktop/plugin.js`）属于同一个包：包放在插件根目录后，桌面应用按统一的
 包管道加载它——在应用中文界面的「技能与工具」→「插件」里列出并在那里启用。
@@ -170,9 +170,9 @@ node --experimental-vm-modules tests\desktop_plugin_smoke.mjs desktop\plugin.js
   面板 API 路由与桌面页。
 - **依赖内置 A2A 平台插件。** 对端功能复用 Hermes 自带的 A2A 平台插件；缺失时控制台
   显式降级为 `{"available": false}`，不做任何猜测。
-- **只用公开接口。** 插件触及的每个 Hermes 接口都在官方公开插件 API 清单上
+- **只用公开接口。** 插件触及的每个 Hermes 核心接口都在官方公开插件 API 清单上
   （目录规则 9），由 `hermes plugins validate` 校验（`warnings` 必须为空数组）。
-  内置平台插件的私有对端管道在本插件内自行实现
+  对内置 A2A 平台插件只调用不带下划线的名字；它的私有对端管道在本插件内自行实现
   （`dashboard/hermes_a2a_ui/peerwire.py`，与内置原函数做行为对拍测试）。
 
 ## 许可

@@ -58,9 +58,10 @@ Install the plugin package, then enable it:
 The plugin requires the built-in A2A platform plugin (bundled with Hermes) for peer
 features; without it, affected endpoints degrade to `{"available": false}` instead of
 erroring. There are **no Python dependencies to install** — the backend uses FastAPI
-(provided by Hermes) and the standard library. It touches Hermes only through the
-interfaces on the official public plugin API list, enforced by
-`hermes plugins validate` (catalog rule 9).
+(provided by Hermes) and the standard library. It touches Hermes core only through
+interfaces on the official public plugin API list (checked by `hermes plugins validate`,
+catalog rule 9), and the bundled A2A platform plugin only through its non-underscore
+names.
 
 The desktop half (`desktop/plugin.js`) is part of the same package: when the package
 sits in your plugins root, the desktop app picks it up through the usual unified-package
@@ -216,11 +217,12 @@ What you should know before installing (catalog rule 13):
 - **Dependency on the built-in platform plugin.** Peer-facing features reuse the
   bundled A2A platform plugin; without it the console degrades to explicit
   `{"available": false}` responses rather than guessing.
-- **Public interfaces only.** Every Hermes interface the plugin touches is on the
+- **Public interfaces only.** Every Hermes core interface the plugin touches is on the
   official public plugin API list (catalog rule 9), and `hermes plugins validate`
-  checks this: its `warnings` array must be empty. The private peer-wire helpers of the
-  built-in platform plugin are re-implemented locally (`dashboard/hermes_a2a_ui/peerwire.py`,
-  behavior-parity tested against the built-in originals when importable).
+  checks this: its `warnings` array must be empty. The bundled A2A platform plugin is
+  used through its non-underscore names only; its private peer-wire helpers are
+  re-implemented locally (`dashboard/hermes_a2a_ui/peerwire.py`, behavior-parity tested
+  against the built-in originals when importable).
 
 ## License
 
