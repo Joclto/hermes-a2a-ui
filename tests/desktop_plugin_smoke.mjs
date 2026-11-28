@@ -83,6 +83,7 @@ function fixtureFor(queryKey) {
   if (kind === 'peers') return FIXTURES.peers
   if (kind === 'conversations') return FIXTURES.conversations
   if (kind === 'conversation') return FIXTURES.thread
+  if (kind === 'exchange') return FIXTURES.exchange
   return undefined
 }
 
@@ -455,6 +456,189 @@ assert.match(textContent(conversationsTree), /This conversation was started by a
 assert.ok(find(conversationsTree, node => node.type === sdkValues.Textarea), 'the conversation input must be present')
 stateValues.clear()
 
+// --- exchange view + session-list rendering (R1–R6) ----------------------------------
+
+const QUESTION = 'observed question text'
+const REPLY = 'observed final answer text'
+const progressFixture = [
+  { seq: 1, kind: 'task', state: 'submitted', text: '' },
+  { seq: 2, kind: 'status', state: 'working', text: '' },
+  { seq: 3, kind: 'artifact', state: 'working', text: REPLY },
+  { seq: 4, kind: 'status', state: 'completed', text: '' }
+]
+const workingExchangeFixture = {
+  exchange_id: 'xchg-1',
+  state: 'working',
+  context_id: 'ctx-abc',
+  reply: '',
+  artifacts: [],
+  error: {},
+  progress: []
+}
+const completedExchangeFixture = {
+  exchange_id: 'xchg-1',
+  state: 'completed',
+  context_id: 'ctx-abc',
+  reply: REPLY,
+  artifacts: [],
+  error: {},
+  progress: progressFixture
+}
+const questionThreadFixture = {
+  available: true,
+  context_id: 'ctx-abc',
+  count: 1,
+  messages: [{ ts: 1_700_000_000, role: 'user', text: QUESTION, task_id: 'task-1' }]
+}
+const twoConversations = {
+  available: true,
+  count: 2,
+  conversations: [
+    { context_id: 'ctx-abc', message_count: 2, first_ts: 1_700_000_000, last_ts: 1_700_000_500, direction: 'outbound', peer: 'peer-alpha-label', origin: 'panel' },
+    { context_id: 'ctx-def', message_count: 1, first_ts: 1_700_000_100, last_ts: 1_700_000_200, direction: 'inbound', peer: null, origin: null }
+  ]
+}
+
+function countOccurrences(haystack, needle) {
+  let count = 0
+  let at = haystack.indexOf(needle)
+  while (at !== -1) {
+    count += 1
+    at = haystack.indexOf(needle, at + needle.length)
+  }
+  return count
+}
+
+// The exchange payload's reply box: exact class + plain-text child, so the thread's own
+// message body (a different class with a role label above it) never matches.
+const REPLY_BOX_CLASS = 'whitespace-pre-wrap break-words rounded-md border p-2 text-sm'
+const payloadReplyBox = (tree, reply) => find(
+  tree,
+  node => node.props?.children === reply && node.props?.className === REPLY_BOX_CLASS
+)
+
+const conversationRows = tree => {
+  const rows = []
+  walk(tree, node => {
+    if (node.type === 'button' && typeof node.props?.className === 'string' &&
+        node.props.className.includes('px-2 py-1.5')) rows.push(node)
+  })
+  return rows
+}
+
+const arcSpans = tree => {
+  const spans = []
+  walk(tree, node => {
+    if (node.type === 'span' && typeof node.props?.className === 'string' &&
+        node.props.className.split(' ').includes('arc-border') &&
+        node.props.className.split(' ').includes('arc-row')) spans.push(node)
+  })
+  return spans
+}
+const rowHasArc = row => Boolean(find(row, node => node.type === 'span' &&
+  typeof node.props?.className === 'string' && node.props.className.includes('arc-border')))
+
+const conversationsWith = list => ({ available: true, count: list.length, conversations: list })
+
+// R1 — terminal exchange whose answer already sits in the thread: the answer renders
+// exactly once (as the role-labeled agent message), the question renders, and the
+// progress collapsible stays.
+FIXTURES.conversations = conversationsWith([twoConversations.conversations[0]])
+FIXTURES.thread = {
+  available: true,
+  context_id: 'ctx-abc',
+  count: 2,
+  messages: [
+    { ts: 1_700_000_000, role: 'user', text: QUESTION, task_id: 'task-1' },
+    { ts: 1_700_000_400, role: 'agent', text: REPLY, task_id: 'task-2' }
+  ]
+}
+FIXTURES.exchange = completedExchangeFixture
+stateValues.set(1, 'conversations')
+stateValues.set(2, 'ctx-abc')
+stateValues.set(3, 'xchg-1')
+const terminalTree = renderPage()
+assert.ok(find(terminalTree, node => node.props && node.props['data-a2a-exchange'] === 'completed'),
+  'R1: the terminal exchange view must stay selected')
+assert.ok(find(terminalTree, node => node.type === 'details'), 'R1: the progress collapsible must exist')
+assert.equal(countOccurrences(textContent(terminalTree), REPLY), 2, 'R1: reply lives only in thread + progress')
+const terminalDetails = find(terminalTree, node => node.type === 'details')
+assert.equal(countOccurrences(textContent(terminalDetails), REPLY), 1, 'R1: progress repeats the reply once')
+assert.equal(payloadReplyBox(terminalTree, REPLY), null, 'R1: the payload reply box must be hidden')
+assert.ok(textContent(terminalTree).includes(QUESTION), 'R1: the question must render')
+assert.ok(find(terminalTree, node => node.type === 'div' && node.props?.className === 'text-xs font-medium' &&
+  node.props.children === 'user'), 'R1: user role label missing')
+assert.ok(find(terminalTree, node => node.type === 'div' && node.props?.className === 'text-xs font-medium' &&
+  node.props.children === 'agent'), 'R1: agent role label missing')
+
+// R2 — a running exchange: thread (with the question), working hint and cancel stay.
+FIXTURES.thread = questionThreadFixture
+FIXTURES.exchange = workingExchangeFixture
+const workingTree = renderPage()
+assert.match(textContent(workingTree), /Working…/)
+assert.ok(textContent(workingTree).includes(QUESTION), 'R2: the question must render while working')
+assert.ok(textContent(workingTree).includes('Cancel'), 'R2: the cancel button must stay')
+FIXTURES.thread = { available: true, context_id: 'ctx-abc', count: 0, messages: [] }
+const emptyThreadTree = renderPage()
+assert.match(textContent(emptyThreadTree), /Select or start a conversation/, 'R2: an empty thread must not crash')
+FIXTURES.thread = questionThreadFixture
+
+// R3 — failed exchange: the failure detail is visible even with only the question around.
+FIXTURES.exchange = {
+  exchange_id: 'xchg-1',
+  state: 'failed',
+  context_id: 'ctx-abc',
+  reply: '',
+  artifacts: [],
+  error: { kind: 'http', message: 'call failed - HTTP 503' },
+  progress: []
+}
+const failedTree = renderPage()
+assert.match(textContent(failedTree), /Exchange failed/)
+assert.match(textContent(failedTree), /HTTP 503/)
+
+// R4 — terminal exchange but the thread lacks the answer (persistence gap): the reply
+// box keeps the answer visible.
+FIXTURES.exchange = completedExchangeFixture
+const gapTree = renderPage()
+assert.ok(payloadReplyBox(gapTree, REPLY), 'R4: the reply box must render when the thread lacks the answer')
+assert.equal(countOccurrences(textContent(gapTree), REPLY), 2, 'R4: reply box + progress only')
+
+// R5 — selected session row: native active band, never an outline.
+FIXTURES.conversations = twoConversations
+FIXTURES.exchange = null
+stateValues.set(3, '')
+const listTree = renderPage()
+const rows = conversationRows(listTree)
+assert.equal(rows.length, 2, 'R5: both conversation rows must render')
+for (const row of rows) {
+  assert.ok(!row.props.className.includes('outline'), 'R5: rows must not use outline classes')
+}
+const selectedRow = rows.find(row => textContent(row).includes('ctx-abc'))
+const otherRow = rows.find(row => textContent(row).includes('ctx-def'))
+assert.ok(selectedRow, 'R5: selected row missing')
+assert.ok(selectedRow.props.className.includes('bg-(--ui-row-active-background)'),
+  'R5: selected row must use the native active-band token')
+assert.ok(!otherRow.props.className.includes('bg-(--ui-row-active-background)'),
+  'R5: unselected rows must not carry the active band')
+assert.equal(arcSpans(listTree).length, 0, 'R5: no running arc without a running exchange')
+
+// R6 — running exchange paints the native arc on its own row only, until it terminates.
+FIXTURES.exchange = workingExchangeFixture
+stateValues.set(3, 'xchg-1')
+const arcTree = renderPage()
+const arcRows = conversationRows(arcTree)
+assert.equal(arcSpans(arcTree).length, 1, 'R6: exactly one row may wear the arc')
+const runningRow = arcRows.find(row => textContent(row).includes('ctx-abc'))
+const idleRow = arcRows.find(row => textContent(row).includes('ctx-def'))
+assert.ok(rowHasArc(runningRow), 'R6: the running row must contain the arc span')
+assert.ok(!rowHasArc(idleRow), 'R6: other rows must never contain the arc span')
+assert.equal(arcSpans(arcTree)[0].props['aria-hidden'], 'true')
+FIXTURES.exchange = { ...workingExchangeFixture, state: 'completed' }
+const settledTree = renderPage()
+assert.equal(arcSpans(settledTree).length, 0, 'R6: the arc must disappear once the exchange is terminal')
+FIXTURES.exchange = null
+
 process.stdout.write(JSON.stringify({
   plugin: { id: plugin.id, name: plugin.name, version: plugin.version },
   route: route.data.path,
@@ -477,6 +661,13 @@ process.stdout.write(JSON.stringify({
     emptyPeers: true,
     dataStatusStrip: true,
     untrustedTextAsText: true,
-    conversationsThread: true
+    conversationsThread: true,
+    terminalReplyOnce: true,
+    workingExchange: true,
+    workingEmptyThread: true,
+    failedExchange: true,
+    replyBoxWhenThreadMissingReply: true,
+    selectedRowActiveBand: true,
+    runningArcLifecycle: true
   }
 }))

@@ -784,60 +784,63 @@ function originBadge(item, t) {
   return t('originAgent')
 }
 
-function ConversationList({ items, activeId, onSelect, t }) {
+function ConversationList({ items, activeId, runningId, onSelect, t }) {
   if (!items.length) {
     return jsx(EmptyState, { title: t('noConversations'), description: t('noConversationsHint') })
   }
   return jsx(ScrollArea, {
     className: 'min-h-0',
     children: jsx('div', {
-      className: 'space-y-1',
-      children: items.map(item => jsxs('button', {
-        type: 'button',
-        onClick: () => onSelect(item.context_id),
-        className: cn(
-          'w-full rounded-md px-2 py-1.5 text-left text-xs transition-colors duration-100 hover:transition-none',
-          item.context_id === activeId && 'outline outline-1'
-        ),
-        style: BORDER,
-        children: [
-          jsxs('div', {
-            className: 'flex items-center justify-between gap-2',
-            children: [
-              jsx('span', { className: 'min-w-0 truncate font-mono', children: text(item.context_id) }),
-              jsx(Badge, { variant: 'outline', children: originBadge(item, t) })
-            ]
-          }),
-          jsxs('div', {
-            className: 'mt-0.5 flex items-center justify-between gap-2',
-            style: FAINT,
-            children: [
-              jsx('span', { className: 'min-w-0 truncate', children: text(item.peer) }),
-              jsx('span', { className: 'shrink-0', children: t('messagesCount', Number(item.message_count) || 0) })
-            ]
-          }),
-          jsx('div', { style: FAINT, children: formatTs(item.last_ts) })
-        ]
-      }, `conv-${text(item.context_id)}`))
+      // Inner padding keeps an outset running-arc ring clear of the scroll clipping.
+      className: 'space-y-1 p-1',
+      children: items.map(item => {
+        const selected = item.context_id === activeId
+        const running = Boolean(runningId) && item.context_id === runningId
+        return jsxs('button', {
+          type: 'button',
+          onClick: () => onSelect(item.context_id),
+          className: cn(
+            'relative w-full rounded-md px-2 py-1.5 text-left text-xs transition-colors duration-100 hover:transition-none',
+            selected && 'bg-(--ui-row-active-background)'
+          ),
+          style: BORDER,
+          children: [
+            // Running exchange: the app's own global ring classes (see docs/architecture.md).
+            running ? jsx('span', { 'aria-hidden': 'true', className: 'arc-border arc-row' }) : null,
+            jsxs('div', {
+              className: 'flex items-center justify-between gap-2',
+              children: [
+                jsx('span', { className: 'min-w-0 truncate font-mono', children: text(item.context_id) }),
+                jsx(Badge, { variant: 'outline', children: originBadge(item, t) })
+              ]
+            }),
+            jsxs('div', {
+              className: 'mt-0.5 flex items-center justify-between gap-2',
+              style: FAINT,
+              children: [
+                jsx('span', { className: 'min-w-0 truncate', children: text(item.peer) }),
+                jsx('span', { className: 'shrink-0', children: t('messagesCount', Number(item.message_count) || 0) })
+              ]
+            }),
+            jsx('div', { style: FAINT, children: formatTs(item.last_ts) })
+          ]
+        }, `conv-${text(item.context_id)}`)
+      })
     })
   })
 }
 
-function ExchangeView({ view, t }) {
+function ExchangeView({ view, hidePayload, t }) {
   if (!view) return null
   const failed = view.state === 'failed'
   const canceled = view.state === 'canceled'
   const inputRequired = view.state === 'input-required'
   const progress = list(view.progress)
-  return jsxs('div', {
-    className: 'space-y-2',
-    'data-a2a-exchange': text(view.state),
+  // Payload (reply + artifact boxes) hides once the exchange is terminal AND the thread
+  // already carries the same text as the agent message — the panel would show it twice.
+  // Everything else (failure detail, notices, progress) stays while the exchange is selected.
+  const payload = hidePayload ? null : jsxs(Fragment, {
     children: [
-      failed
-        ? jsx(ErrorLines, { payload: view, title: t('exchangeFailed'), t })
-        : null,
-      canceled ? jsx('div', { className: 'text-xs', style: MUTED, children: t('exchangeCanceled') }) : null,
-      inputRequired ? jsx('div', { className: 'rounded-md border p-2 text-xs', style: BORDER, children: t('inputRequired') }) : null,
       view.reply
         ? jsx('div', {
           className: 'whitespace-pre-wrap break-words rounded-md border p-2 text-sm',
@@ -854,7 +857,19 @@ function ExchangeView({ view, t }) {
             children: text(artifact)
           }, `artifact-${index}`))
         })
+        : null
+    ]
+  })
+  return jsxs('div', {
+    className: 'space-y-2',
+    'data-a2a-exchange': text(view.state),
+    children: [
+      failed
+        ? jsx(ErrorLines, { payload: view, title: t('exchangeFailed'), t })
         : null,
+      canceled ? jsx('div', { className: 'text-xs', style: MUTED, children: t('exchangeCanceled') }) : null,
+      inputRequired ? jsx('div', { className: 'rounded-md border p-2 text-xs', style: BORDER, children: t('inputRequired') }) : null,
+      payload,
       progress.length
         ? jsxs('details', {
           children: [
@@ -895,6 +910,9 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
   })
   const view = exchangeQuery.data
   const running = Boolean(view) && !TERMINAL_EXCHANGE_STATES.includes(view.state)
+  // The session whose row wears the running arc: the selected exchange is unfinished and
+  // belongs to that conversation.
+  const runningId = running && view.context_id ? text(view.context_id) : ''
   const [draft, setDraft] = useState('')
   const sendMutation = useMutation({
     mutationFn: payload => api.call(payload.peer, payload.message, payload.context_id),
@@ -902,6 +920,10 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
       setExchangeId(started.exchange_id)
       if (started.context_id && !activeId) setActiveId(started.context_id)
       queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'conversations'] })
+      // The worker persists the question right after /call returns — refetch the thread.
+      if (started.context_id) {
+        queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'conversation', started.context_id] })
+      }
     },
     onError: error => notify(error, t('notifyCallFailed'))
   })
@@ -913,6 +935,9 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
   useEffect(() => {
     if (view && TERMINAL_EXCHANGE_STATES.includes(view.state)) {
       queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'conversations'] })
+      if (view.context_id) {
+        queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'conversation', view.context_id] })
+      }
       if (view.context_id && view.context_id !== activeId) setActiveId(view.context_id)
     }
   }, [view, activeId])
@@ -920,6 +945,12 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
   const meta = items.find(item => item.context_id === activeId)
   const inboundConversation = Boolean(meta && meta.direction === 'inbound' && meta.origin !== 'panel')
   const messages = list(threadQuery.data?.messages)
+  // Hide the exchange payload only when the exchange is terminal and the persisted
+  // thread already shows the same answer as an agent message; otherwise (running,
+  // failed, persistence gap) keep it.
+  const threadHasReply = Boolean(view && view.reply &&
+    TERMINAL_EXCHANGE_STATES.includes(view.state) &&
+    messages.some(entry => entry.role === 'agent' && entry.text === view.reply))
 
   const send = () => {
     const value = draft.trim()
@@ -956,13 +987,13 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
             className: 'min-h-0',
             children: listQuery.isLoading
               ? jsx(PageSkeleton, {})
-              : jsx(ConversationList, { items, activeId, onSelect: setActiveId, t })
+              : jsx(ConversationList, { items, activeId, runningId, onSelect: setActiveId, t })
           }),
           jsxs('div', {
             className: 'flex min-h-0 flex-col gap-2',
             children: [
               !activeId && !exchangeId ? jsx('div', { className: 'text-xs', style: FAINT, children: t('threadEmpty') }) : null,
-              activeId && !exchangeId && !threadQuery.isLoading
+              activeId && !threadQuery.isLoading
                 ? messages.length
                   ? jsx(ScrollArea, {
                     className: 'min-h-0',
@@ -980,7 +1011,7 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
                   })
                   : jsx('div', { className: 'text-xs', style: FAINT, children: t('threadEmpty') })
                 : null,
-              exchangeId ? jsx(ExchangeView, { view, t }) : null,
+              exchangeId ? jsx(ExchangeView, { view, hidePayload: threadHasReply, t }) : null,
               running
                 ? jsxs('div', {
                   className: 'flex items-center gap-2 text-xs',
@@ -1740,10 +1771,15 @@ export default {
     ctx.i18n.onLocaleChange(contributeChrome)
 
     // Live events: streaming exchange updates and new traffic records refresh
-    // the matching queries. REST polling (see ConversationsTab) stays the fallback.
+    // the matching queries. The task.update handler also marks the conversation
+    // thread queries stale: the worker persists the question shortly after the
+    // POST /call response and the agent reply at the terminal state, so neither
+    // moment lines up with the mutations' own refetch. REST polling (see
+    // ConversationsTab) stays the fallback.
     ctx.onEvent('plugin.hermes-a2a-ui.task.update', () => {
       queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'exchange'] })
       queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'conversations'] })
+      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'conversation'] })
     })
     ctx.onEvent('plugin.hermes-a2a-ui.traffic.new', () => {
       queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'traffic'] })

@@ -122,6 +122,13 @@ def test_desktop_plugin_registers_native_surfaces_and_renders_all_states():
         "dataStatusStrip": True,
         "untrustedTextAsText": True,
         "conversationsThread": True,
+        "terminalReplyOnce": True,
+        "workingExchange": True,
+        "workingEmptyThread": True,
+        "failedExchange": True,
+        "replyBoxWhenThreadMissingReply": True,
+        "selectedRowActiveBand": True,
+        "runningArcLifecycle": True,
     }
 
 
