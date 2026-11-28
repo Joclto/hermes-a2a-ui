@@ -69,7 +69,7 @@ def test_desktop_plugin_registers_native_surfaces_and_renders_all_states():
     assert completed.returncode == 0, completed.stderr or completed.stdout
     result = json.loads(completed.stdout)
 
-    assert result["plugin"] == {"id": "hermes-a2a-ui", "name": "A2A Console", "version": "0.1.3"}
+    assert result["plugin"] == {"id": "hermes-a2a-ui", "name": "A2A Console", "version": "0.1.4"}
     assert result["route"] == "/a2a"
     assert result["sidebar"] == {"path": "/a2a", "label": "A2A", "codicon": "comment-discussion"}
     assert result["palette"] == {
@@ -79,7 +79,12 @@ def test_desktop_plugin_registers_native_surfaces_and_renders_all_states():
     }
     assert result["paletteZhLabel"] == "打开 A2A 控制台"
     assert result["localeSwitchReregistered"] is True
-    assert result["eventSubscriptions"] == [
+    # Register-time subscriptions: the query-refresh task.update handler, the
+    # running-state engine's own task.update handler (with the payload), the
+    # gateway.ready reconcile trigger, and traffic.
+    assert sorted(result["eventSubscriptions"]) == [
+        "gateway.ready",
+        "plugin.hermes-a2a-ui.task.update",
         "plugin.hermes-a2a-ui.task.update",
         "plugin.hermes-a2a-ui.traffic.new",
     ]
@@ -139,6 +144,12 @@ def test_desktop_plugin_registers_native_surfaces_and_renders_all_states():
         "runningPanelScopedToOwnConversation": True,
         "terminalFollowMovesOnce": True,
         "terminalRefetchFiresOnce": True,
+        "navRowRunningFlip": True,
+        "conversationsTabArc": True,
+        "listReconcileSeedsAndClears": True,
+        "safetyPollDrainsSet": True,
+        "localeSwitchWhileRunning": True,
+        "firstSyncRetriesQuietly": True,
     }
 
 
@@ -172,7 +183,7 @@ def test_desktop_plugin_version_matches_the_package():
     manifest = json.loads((ROOT / "dashboard" / "manifest.json").read_text(encoding="utf-8"))
     package_init = (ROOT / "dashboard" / "hermes_a2a_ui" / "__init__.py").read_text(encoding="utf-8")
 
-    assert re.search(r"^version:\s*0\.1\.3\s*$", plugin_yaml, re.MULTILINE)
-    assert manifest["version"] == "0.1.3"
-    assert 'PLUGIN_VERSION = "0.1.3"' in package_init
-    assert "const VERSION = '0.1.3'" in source
+    assert re.search(r"^version:\s*0\.1\.4\s*$", plugin_yaml, re.MULTILINE)
+    assert manifest["version"] == "0.1.4"
+    assert 'PLUGIN_VERSION = "0.1.4"' in package_init
+    assert "const VERSION = '0.1.4'" in source

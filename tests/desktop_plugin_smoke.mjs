@@ -31,11 +31,29 @@ const restCalls = []
 const mutationCalls = []
 let bundlesRef = null
 
+// Manual fake timers (ctx.setTimeout / ctx.setInterval): tests fire them by hand.
+const timerHeap = []
+let timerSeq = 0
+function makeTimer(id, fn, ms, repeat) {
+  const timer = { id, fn, ms, repeat, cleared: false }
+  timerHeap.push(timer)
+  return timer
+}
+// Fire every pending timer of the given kind exactly once (per call).
+const timersOf = kind => timerHeap.filter(timer => !timer.cleared && (kind === 'interval' ? timer.repeat : !timer.repeat))
+const fireTimersOf = kind => {
+  for (const timer of timersOf(kind)) {
+    if (timer.cleared) continue
+    if (!timer.repeat) timer.cleared = true
+    timer.fn()
+  }
+}
+
 const FIXTURES = {
   status: {
     available: true,
     platform_enabled: true,
-    plugin_version: '0.1.3',
+    plugin_version: '0.1.4',
     adapter_connected: true,
     port: 9900,
     bind_scope: 'loopback',
@@ -129,6 +147,42 @@ const sdkValues = {
   TabsList: function TabsList() {},
   TabsTrigger: function TabsTrigger() {},
   Textarea: function Textarea() {},
+  // Minimal nanostores: atoms carry plain listener sets; computed derives from
+  // its source atom at read time (enough for the plugin's boolean flip).
+  atom: initial => {
+    let value = initial
+    const listeners = new Set()
+    return {
+      get: () => value,
+      set: next => {
+        value = next
+        for (const listener of listeners) listener(value)
+      },
+      subscribe: listener => {
+        listeners.add(listener)
+        listener(value)
+        return () => listeners.delete(listener)
+      }
+    }
+  },
+  computed: (sourceAtom, derive) => {
+    // nanostores' computed accepts an atom or an array of atoms; the plugin
+    // uses the single-atom form.
+    const sources = Array.isArray(sourceAtom) ? sourceAtom : [sourceAtom]
+    const deriveAll = () => derive(...sources.map(atom => atom.get()))
+    return {
+      get: deriveAll,
+      subscribe: listener => {
+        const emit = () => listener(deriveAll())
+        const unsubs = sources.map(atom => atom.subscribe(emit))
+        emit()
+        return () => unsubs.forEach(unsub => unsub())
+      },
+      set: () => {
+        throw new Error('computed atoms are read-only')
+      }
+    }
+  },
   cn: (...values) => values.filter(Boolean).join(' '),
   fmtDateTime: new Intl.DateTimeFormat('en', { dateStyle: 'medium', timeStyle: 'short' }),
   host: {
@@ -250,6 +304,9 @@ if (!plugin || typeof plugin.register !== 'function') {
 // --- registration smoke -----------------------------------------------------------
 
 const contributions = []
+const disposers = []
+let timerIdSeq = 0
+let restResponder = null
 const ctx = {
   i18n: {
     register: bundles => {
@@ -264,27 +321,76 @@ const ctx = {
   },
   register: contribution => {
     contributions.push(contribution)
-    return () => {}
+    const dispose = () => {
+      const at = contributions.indexOf(contribution)
+      if (at !== -1) contributions.splice(at, 1)
+    }
+    disposers.push(dispose)
+    return dispose
   },
   registerMany: values => {
     contributions.push(...values)
-    return () => {}
+    const dispose = () => {
+      for (const value of values) {
+        const at = contributions.indexOf(value)
+        if (at !== -1) contributions.splice(at, 1)
+      }
+    }
+    disposers.push(dispose)
+    return dispose
   },
   rest: async (path, options = {}) => {
     restCalls.push({ path, options })
+    if (restResponder) return restResponder(path, options)
     return {}
   },
   onEvent: (type, listener) => {
-    eventSubs.push({ type })
-    return () => {}
+    eventSubs.push({ type, listener })
+    const dispose = () => {
+      const at = eventSubs.findIndex(sub => sub.listener === listener)
+      if (at !== -1) eventSubs.splice(at, 1)
+    }
+    disposers.push(dispose)
+    return dispose
   },
-  onDispose: () => {},
+  onDispose: fn => {
+    disposers.push(fn)
+  },
+  setTimeout: (fn, ms) => {
+    timerIdSeq += 1
+    const timer = makeTimer(timerIdSeq, fn, ms, false)
+    return () => {
+      timer.cleared = true
+    }
+  },
+  setInterval: (fn, ms) => {
+    timerIdSeq += 1
+    const timer = makeTimer(timerIdSeq, fn, ms, true)
+    return () => {
+      timer.cleared = true
+    }
+  },
   storage: {
     get: (_key, fallback) => fallback,
     remove: () => {},
     set: () => {}
   }
 }
+
+// Emit a gateway event to the plugin's live subscriptions (like the app's tap).
+const emitToPlugin = (type, payload) => {
+  for (const sub of [...eventSubs]) {
+    if (sub.type === type || sub.type === '*') {
+      sub.listener({ type, payload })
+    }
+  }
+}
+const listenerCount = type => eventSubs.filter(sub => sub.type === type).length
+const emitTaskUpdate = (exchangeId, state) =>
+  emitToPlugin('plugin.hermes-a2a-ui.task.update', { exchange_id: exchangeId, state })
+
+// Await the microtask queue so async rest handlers settle deterministically.
+const settle = () => new Promise(resolve => setTimeout(resolve, 0))
 
 plugin.register(ctx)
 assert.equal(plugin.id, 'hermes-a2a-ui')
@@ -372,6 +478,15 @@ assert.equal(
   JSON.stringify({ peer: 'alpha', message: 'hello there', context_id: '' }),
   'POST /call must carry peer, message and empty context_id'
 )
+
+// Snapshot the register + REST-surface state before the render smoke and the
+// running-state blocks re-register and dispose: the summary must describe the
+// original registration.
+const registeredAt = {
+  eventSubscriptions: eventSubs.map(sub => sub.type).sort(),
+  restPaths: restCalls.map(call => call.path),
+  restTimeouts: restCalls.map(call => call.options.timeoutMs ?? null)
+}
 
 // --- render smoke -------------------------------------------------------------------
 
@@ -965,6 +1080,193 @@ assert.equal(threadInvalidations(), threadBefore, 'R16: row clicks must not inva
 FIXTURES.exchange = null
 FIXTURES.threads = null
 
+// R17–R22 — the plugin-level running state: sidebar row relabel/re-register, the
+// Conversations tab arc, list reconciliation, the 10 s safety poll, locale
+// interaction, and the first-sync retry.
+
+// The latest live chrome (contributions are removed on re-registration).
+const liveNav = () => contributions.filter(item => item.area === sdkValues.SIDEBAR_NAV_AREA)
+const livePalette = () => contributions.filter(item => item.area === sdkValues.PALETTE_AREA)
+const restPathCount = prefix => restCalls.filter(call => call.path.startsWith(prefix)).length
+
+// Reset the world for the running-state block: fresh registration, empty list,
+// clean timer heap. NOTE: restResponder is intentionally left as-is — tests that
+// stage a list fixture set it (serveFixturesList / serveEmptyList / custom)
+// BEFORE calling runningStateSetup; blocks that never touch rest (R17, R18)
+// rely on the previous block's responder but make no fetch assertions.
+const runningStateSetup = () => {
+  for (const dispose of disposers.splice(0)) dispose()
+  contributions.length = 0
+  timerHeap.length = 0
+  restCalls.length = 0
+  notifications.length = 0
+  plugin.register(ctx)
+  return settle()
+}
+
+// Default list responder: serve the current FIXTURES.conversations so reconcile
+// cycles see the fixture the test staged.
+const serveFixturesList = () => {
+  restResponder = () => FIXTURES.conversations
+}
+const serveEmptyList = () => {
+  restResponder = () => ({ available: true, count: 0, conversations: [] })
+}
+
+// R17 — a non-terminal task.update flips the nav row to the running variant and
+// a terminal one flips it back; exactly one row and one palette entry stay live.
+runningStateSetup()
+assert.equal(liveNav().length, 1, 'R17: registration contributes exactly one nav row')
+assert.equal(liveNav()[0].data.label, 'A2A')
+assert.equal(liveNav()[0].data.codicon, 'comment-discussion')
+emitTaskUpdate('xchg-r17', 'working')
+assert.equal(liveNav().length, 1, 'R17: exactly one nav row stays live while running')
+assert.equal(liveNav()[0].data.label, 'A2A · running', 'R17: the running row must relabel')
+assert.equal(liveNav()[0].data.codicon, 'sync', 'R17: the running row must switch to the sync icon')
+assert.equal(livePalette().length, 1, 'R17: exactly one palette entry stays live while running')
+assert.equal(livePalette()[0].data.id, 'hermes-a2a-ui.open', 'R17: the palette entry keeps its id')
+emitTaskUpdate('xchg-r17', 'completed')
+assert.equal(liveNav().length, 1, 'R17: exactly one nav row stays live after the terminal state')
+assert.equal(liveNav()[0].data.label, 'A2A', 'R17: the row must restore its idle label')
+assert.equal(liveNav()[0].data.codicon, 'comment-discussion', 'R17: the row must restore its idle icon')
+assert.equal(livePalette().length, 1, 'R17: exactly one palette entry stays live after the terminal state')
+
+// R18 — the Conversations tab wears the running arc while any exchange is in
+// flight, selected or not, and drops it when the set drains.
+queryMode = 'ready'
+FIXTURES.conversations = twoConversations
+runningStateSetup()
+stateValues.clear()
+const r18Idle = renderPage()
+assert.equal(arcSpans(r18Idle).length, 0, 'R18: no tab arc while nothing is running')
+assert.ok(!find(r18Idle, node => node.type === sdkValues.TabsTrigger &&
+  typeof node.props?.className === 'string' && node.props.className.includes('relative')),
+  'R18: the trigger must not carry relative while idle')
+emitTaskUpdate('xchg-r18', 'queued')
+const r18Running = renderPage()
+const r18Trigger = find(r18Running, node => node.type === sdkValues.TabsTrigger &&
+  textContent(node).includes('Conversations'))
+assert.ok(r18Trigger, 'R18: the Conversations trigger must render')
+assert.ok(r18Trigger.props.className.includes('relative'), 'R18: the trigger must carry relative while running')
+assert.ok(rowHasArc(r18Trigger), 'R18: the Conversations tab must wear the arc while running')
+assert.ok(textContent(r18Trigger).includes('Conversations'), 'R18: the tab label must stay')
+// A second update for another exchange must not re-register chrome (no membership flip).
+const chromeCountMidRun = contributions.length
+emitTaskUpdate('xchg-r18b', 'working')
+assert.equal(contributions.length, chromeCountMidRun,
+  'R18: an id-level set change must not re-register the chrome')
+// The tab arc does not depend on the tab being selected.
+stateValues.set(1, 'tasks') // switch the page to another tab
+const r18OtherTab = renderPage()
+const r18OtherTrigger = find(r18OtherTab, node => node.type === sdkValues.TabsTrigger &&
+  textContent(node).includes('Conversations'))
+assert.ok(rowHasArc(r18OtherTrigger), 'R18: the arc must show while another tab is selected')
+stateValues.set(1, 'conversations')
+emitTaskUpdate('xchg-r18', 'completed')
+emitTaskUpdate('xchg-r18b', 'failed')
+const r18Settled = renderPage()
+assert.equal(arcSpans(r18Settled).length, 0, 'R18: the arc must drop when the set drains')
+
+// R19 — no events at all: registration reconciles against the list. A row with
+// active_exchange_id seeds the set (running chrome + tab arc); a later clean
+// list clears everything.
+FIXTURES.conversations = conversationsWith([
+  { ...twoConversations.conversations[0], active_exchange_id: 'xchg-r19' },
+  twoConversations.conversations[1]
+])
+serveFixturesList()
+await runningStateSetup()
+assert.equal(restPathCount('/conversations'), 1,
+  'R19: registration must reconcile once against the list')
+assert.equal(liveNav()[0].data.label, 'A2A · running', 'R19: the seeded set must flip the nav row')
+const r19RunningPage = renderPage()
+const r19Trigger = find(r19RunningPage, node => node.type === sdkValues.TabsTrigger &&
+  textContent(node).includes('Conversations'))
+assert.ok(rowHasArc(r19Trigger), 'R19: the tab must wear the arc from the reconciled state')
+FIXTURES.conversations = twoConversations
+emitToPlugin('gateway.ready', {})
+await settle()
+assert.equal(restPathCount('/conversations'), 2, 'R19: gateway.ready must trigger a reconcile fetch')
+assert.equal(liveNav()[0].data.label, 'A2A', 'R19: a clean list must restore the idle row')
+const r19SettledPage = renderPage()
+assert.equal(arcSpans(r19SettledPage).length, 0, 'R19: the tab arc must drop from the reconciled state')
+
+// R20 — while the set is non-empty a 10 s interval polls; a list without
+// running exchanges drains the set, restores chrome and stops the timer.
+// Staging: the list carries the running id BEFORE the debounced reconcile, so
+// the set stays non-empty and the safety poll arms.
+FIXTURES.conversations = conversationsWith([
+  { ...twoConversations.conversations[0], active_exchange_id: 'xchg-r20' },
+  twoConversations.conversations[1]
+])
+serveFixturesList()
+await runningStateSetup()
+assert.equal(liveNav()[0].data.label, 'A2A · running', 'R20: the staged list seeds the running row')
+emitTaskUpdate('xchg-r20-extra', 'working') // an id the list does not know about
+const r20Marker = restPathCount('/conversations')
+fireTimersOf('timeout') // fires the 1.5 s debounced reconcile
+await settle()
+assert.ok(restPathCount('/conversations') > r20Marker, 'R20: the debounced reconcile must fetch the list')
+assert.equal(liveNav()[0].data.label, 'A2A · running',
+  'R20: the reconcile keeps the running row (the list still carries the id)')
+assert.equal(timersOf('interval').length, 1, 'R20: a non-empty set must arm the 10 s safety poll')
+const r20PollMarker = restPathCount('/conversations')
+fireTimersOf('interval') // the poll runs against a list that still carries the id
+await settle()
+assert.equal(liveNav()[0].data.label, 'A2A · running',
+  'R20: the poll keeps the running row while the list still carries the id')
+assert.equal(timersOf('interval').length, 1, 'R20: the poll stays armed while the set is non-empty')
+FIXTURES.conversations = twoConversations
+fireTimersOf('interval') // now the list is clean: the set must drain
+await settle()
+assert.equal(liveNav()[0].data.label, 'A2A', 'R20: a clean poll must restore the idle row')
+assert.equal(timersOf('interval').length, 0, 'R20: the poll must stop once the set drains')
+assert.ok(restPathCount('/conversations') - r20PollMarker >= 2, 'R20: exactly the poll fetches happened')
+
+// R21 — switching locale while running must produce the running label of the
+// new language (both listeners write the row from the current state). Each
+// runningStateSetup re-registration pushes a fresh locale listener; the live
+// one is the last.
+serveEmptyList()
+await runningStateSetup()
+emitTaskUpdate('xchg-r21', 'working')
+assert.equal(liveNav().length, 1, 'R21: one running row before the locale switch')
+assert.equal(liveNav()[0].data.label, 'A2A · running')
+activeLocale = 'zh'
+localeListeners.at(-1)()
+assert.equal(liveNav().length, 1, 'R21: one row stays live across the locale switch')
+assert.equal(liveNav()[0].data.label, 'A2A · 进行中', 'R21: the running row must relabel to the new locale')
+activeLocale = 'en'
+localeListeners.at(-1)()
+assert.equal(liveNav()[0].data.label, 'A2A · running', 'R21: switching back restores the en running label')
+emitTaskUpdate('xchg-r21', 'canceled')
+assert.equal(liveNav()[0].data.label, 'A2A', 'R21: the terminal state restores the idle row')
+
+// R22 — the first sync fails (gateway not up): no error surface, the set stays
+// empty, a retry succeeds, and chrome stays idle until then.
+FIXTURES.conversations = twoConversations
+let r22Attempts = 0
+restResponder = () => {
+  r22Attempts += 1
+  if (r22Attempts === 1) throw new Error('gateway socket not ready')
+  return FIXTURES.conversations
+}
+await runningStateSetup()
+assert.equal(r22Attempts, 1, 'R22: only the registration sync fired before the retry')
+assert.equal(liveNav()[0].data.label, 'A2A', 'R22: the row must stay idle while unsynced')
+assert.equal(notifications.length, 0, 'R22: a failed first sync must not toast')
+assert.equal(timersOf('timeout').length, 1, 'R22: exactly the retry timeout must be pending')
+fireTimersOf('timeout')
+await settle()
+assert.equal(r22Attempts, 2, 'R22: the retry must fire once')
+assert.equal(liveNav()[0].data.label, 'A2A', 'R22: an empty list keeps the idle row after the retry')
+assert.equal(notifications.length, 0, 'R22: the successful retry must not toast either')
+assert.equal(timersOf('timeout').length + timersOf('interval').length, 0,
+  'R22: no timers stay armed on an empty set')
+
+// Cleanup: dispose everything the last registration leaked into the heap.
+for (const dispose of disposers.splice(0)) dispose()
+
 process.stdout.write(JSON.stringify({
   plugin: { id: plugin.id, name: plugin.name, version: plugin.version },
   route: route.data.path,
@@ -972,15 +1274,15 @@ process.stdout.write(JSON.stringify({
   palette: { id: paletteEn.data.id, label: paletteEn.data.label, navigation: navigations.at(-1) },
   paletteZhLabel: paletteZh.data.label,
   localeSwitchReregistered: true,
-  eventSubscriptions: eventSubs.map(sub => sub.type).sort(),
+  eventSubscriptions: registeredAt.eventSubscriptions,
   i18nLocales: Object.keys(bundlesRef).sort(),
   enKeys,
   enKeyCount: enKeys.length,
   zhKeysMatchEn: true,
   rpcMethods,
   backendRoutePrefixes: routePrefixes,
-  restPaths: restCalls.map(call => call.path),
-  restTimeouts: restCalls.map(call => call.options.timeoutMs ?? null),
+  restPaths: registeredAt.restPaths,
+  restTimeouts: registeredAt.restTimeouts,
   renderSmoke: {
     loadingSkeleton: true,
     backendDownBanner: true,
@@ -1004,6 +1306,12 @@ process.stdout.write(JSON.stringify({
     exchangePanelReturnsOnSwitchBack: true,
     runningPanelScopedToOwnConversation: true,
     terminalFollowMovesOnce: true,
-    terminalRefetchFiresOnce: true
+    terminalRefetchFiresOnce: true,
+    navRowRunningFlip: true,
+    conversationsTabArc: true,
+    listReconcileSeedsAndClears: true,
+    safetyPollDrainsSet: true,
+    localeSwitchWhileRunning: true,
+    firstSyncRetriesQuietly: true
   }
 }))

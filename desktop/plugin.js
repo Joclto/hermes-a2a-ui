@@ -36,6 +36,8 @@ import {
   TabsList,
   TabsTrigger,
   Textarea,
+  atom,
+  computed,
   cn,
   fmtDateTime,
   host,
@@ -49,7 +51,7 @@ import {
 import { useEffect, useMemo, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 
-const VERSION = '0.1.3'
+const VERSION = '0.1.4'
 const PLUGIN_ID = 'hermes-a2a-ui'
 const PLUGIN_NAME = 'A2A Console'
 const PLUGIN_ROUTE = '/a2a'
@@ -61,6 +63,20 @@ const LIST_TIMEOUT_MS = 30_000
 // task.update event is the primary channel and this is the fallback.
 const EXCHANGE_POLL_MS = 1000
 const TERMINAL_EXCHANGE_STATES = ['completed', 'failed', 'input-required', 'canceled']
+// Plugin-level "running" reconciliation. Debounce before the list refetch that
+// follows a task.update burst, and the safety-net cadence while the set is
+// non-empty (a missed terminal event — e.g. a gateway restart mid-exchange —
+// would otherwise keep the indicators up forever).
+const RUNNING_RECONCILE_DELAY_MS = 1500
+const RUNNING_RECONCILE_TICK_MS = 10_000
+const FIRST_SYNC_RETRY_MS = 2000
+
+// Plugin-level "which exchanges are still running" store (nanostores atom +
+// computed): lives outside React so the indicators keep working while the page
+// is not mounted. `true` only flips on membership change, so re-registration
+// never fires on an unrelated add/remove within the set.
+const runningExchangeIds = atom([])
+const hasRunningExchange = computed(runningExchangeIds, ids => ids.length > 0)
 
 // JSON-RPC methods the backend forwards for the raw console (v1.0 PascalCase).
 export const RPC_METHODS = [
@@ -97,6 +113,7 @@ export const bundles = {
     title: 'A2A',
     titleFull: 'A2A Console',
     openCommand: 'Open A2A Console',
+    navRunning: 'A2A · running',
     subtitle: 'Console for the built-in A2A (agent-to-agent) platform: peers, conversations, tasks, cards, traffic, audit.',
     retry: 'Retry',
     backendUnavailable: 'The A2A console backend is not mounted',
@@ -240,6 +257,7 @@ export const bundles = {
     title: 'A2A',
     titleFull: 'A2A 控制台',
     openCommand: '打开 A2A 控制台',
+    navRunning: 'A2A · 进行中',
     subtitle: '内置 A2A（智能体对智能体）平台的控制台：对端、对话、任务、名片、流量、审计。',
     retry: '重试',
     backendUnavailable: 'A2A 控制台后端未挂载',
@@ -483,7 +501,131 @@ export function createConsoleApi(ctx) {
   }
 }
 
-// --- shared bits -----------------------------------------------------------------
+// --- running-state engine ---------------------------------------------------------
+// Plugin-level tracking of in-flight exchanges. The sidebar row and the
+// Conversations tab indicator both read `hasRunningExchange`; all timers come
+// from `ctx` (scoped to the plugin) and every handle is disposed on unload.
+// `ctx.setTimeout`/`ctx.setInterval` return disposer functions, so cancelling
+// a pending timer means calling that disposer — never the global clearTimeout.
+
+function applyRunningFromList(setIds, listPayload) {
+  // The list's active_exchange_id is authoritative. A failed request never
+  // reaches this function, so the previous set survives a transient error.
+  const live = new Set()
+  for (const item of list(listPayload && listPayload.conversations)) {
+    const id = text(item && item.active_exchange_id)
+    if (id) live.add(id)
+  }
+  const previous = [...setIds]
+  const changed = previous.length !== live.size || previous.some(id => !live.has(id))
+  setIds.clear()
+  for (const id of live) setIds.add(id)
+  return changed
+}
+
+function startRunningStateEngine(ctx) {
+  const ids = new Set()
+  let firstSyncDone = false
+  let retryTimer = null
+  let debounceTimer = null
+  let pollTimer = null
+  let disposed = false
+
+  const publish = () => {
+    runningExchangeIds.set([...ids])
+  }
+
+  const ensurePollTimer = () => {
+    // Safety-net cadence while the set is non-empty (catches a missed terminal
+    // event, e.g. a gateway restart mid-exchange); stops when it drains.
+    if (ids.size > 0 && pollTimer === null) {
+      pollTimer = ctx.setInterval(() => {
+        if (!disposed && ids.size > 0) sync()
+      }, RUNNING_RECONCILE_TICK_MS)
+    } else if (ids.size === 0 && pollTimer !== null) {
+      pollTimer()
+      pollTimer = null
+    }
+  }
+
+  const clearRetryTimer = () => {
+    if (retryTimer !== null) {
+      retryTimer()
+      retryTimer = null
+    }
+  }
+
+  // One reconcile cycle: fetch the list, re-derive the set, publish only on a
+  // membership change. A failed fetch keeps the current set untouched; until
+  // the first success it also schedules a retry (the gateway may not be up
+  // when the plugin registers).
+  const sync = async () => {
+    if (disposed) return
+    let payload
+    try {
+      payload = await ctx.rest(makePath('/conversations'), { timeoutMs: LIST_TIMEOUT_MS })
+    } catch (_) {
+      if (!disposed && !firstSyncDone && retryTimer === null) {
+        retryTimer = ctx.setTimeout(sync, FIRST_SYNC_RETRY_MS)
+      }
+      return
+    }
+    if (disposed) return
+    firstSyncDone = true
+    clearRetryTimer()
+    if (applyRunningFromList(ids, payload)) {
+      publish()
+    }
+    ensurePollTimer()
+  }
+
+  // task.update bursts coalesce into one reconcile ~1.5 s after the last event.
+  const scheduleAfterEvent = () => {
+    if (disposed) return
+    if (debounceTimer !== null) {
+      debounceTimer()
+    }
+    debounceTimer = ctx.setTimeout(() => {
+      debounceTimer = null
+      sync()
+    }, RUNNING_RECONCILE_DELAY_MS)
+  }
+
+  const onTaskUpdate = ctx.onEvent('plugin.hermes-a2a-ui.task.update', event => {
+    const payload = event && event.payload
+    const id = text(payload && payload.exchange_id)
+    if (!id) return
+    if (TERMINAL_EXCHANGE_STATES.includes(payload.state)) {
+      ids.delete(id)
+    } else {
+      ids.add(id)
+    }
+    publish()
+    scheduleAfterEvent()
+  })
+
+  const onGatewayReady = ctx.onEvent('gateway.ready', () => {
+    sync()
+  })
+
+  ctx.onDispose(() => {
+    disposed = true
+    clearRetryTimer()
+    if (debounceTimer !== null) {
+      debounceTimer()
+      debounceTimer = null
+    }
+    if (pollTimer !== null) {
+      pollTimer()
+      pollTimer = null
+    }
+    onTaskUpdate()
+    onGatewayReady()
+  })
+
+  sync()
+}
+
 
 function Card({ className = '', children, ...rest }) {
   return jsx('section', {
@@ -1733,6 +1875,9 @@ const TAB_KEYS = [
 function A2APage({ ctx }) {
   const t = usePluginI18n(PLUGIN_ID)
   const viewport = useValue(host.state.viewport)
+  // Plugin-level running indicator: true whenever any exchange is in flight,
+  // regardless of which tab is selected or whether Conversations was mounted.
+  const anyRunning = useValue(hasRunningExchange)
   const api = useMemo(() => createConsoleApi(ctx), [ctx])
   const notify = useMemo(() => (error, fallback) => host.notifyError(error, fallback), [])
   const statusQuery = useQuery({
@@ -1785,10 +1930,20 @@ function A2APage({ ctx }) {
               children: [
                 jsx(TabsList, {
                   className: 'w-full justify-start overflow-x-auto',
-                  children: TAB_KEYS.map(([key, labelKey]) => jsx(TabsTrigger, {
-                    value: key,
-                    children: t(labelKey)
-                  }, key))
+                  children: TAB_KEYS.map(([key, labelKey]) => {
+                    // The Conversations tab wears the running arc while any
+                    // exchange is in flight — same app-global classes as the
+                    // session row, independent of the tab's selection state.
+                    const showArc = key === 'conversations' && anyRunning
+                    return jsxs(TabsTrigger, {
+                      value: key,
+                      className: showArc ? 'relative' : undefined,
+                      children: [
+                        showArc ? jsx('span', { 'aria-hidden': 'true', className: 'arc-border arc-row' }) : null,
+                        t(labelKey)
+                      ]
+                    }, key)
+                  })
                 }),
                 statusQuery.isLoading && !status
                   ? jsx(PageSkeleton, {})
@@ -1833,16 +1988,24 @@ export default {
     })
 
     // Sidebar labels are static strings captured at registration time, so the
-    // nav row (and the palette entry) re-register on a locale switch. Keep the
-    // latest disposers so each re-registration replaces the previous one.
+    // nav row (and the palette entry) re-register on a locale switch — and on
+    // a running-state flip (the only chrome the app lets us change; the
+    // SidebarNavContribution payload carries no runtime slot, only path/label/
+    // codicon). Keep the latest disposers so each re-registration replaces the
+    // previous one; at most one row and one palette entry are ever live.
     let disposeChrome = () => {}
     const contributeChrome = () => {
       disposeChrome()
+      const running = hasRunningExchange.get()
       disposeChrome = ctx.registerMany([
         {
           id: 'nav',
           area: SIDEBAR_NAV_AREA,
-          data: { path: PLUGIN_ROUTE, label: ctx.i18n.t('title'), codicon: 'comment-discussion' }
+          data: {
+            path: PLUGIN_ROUTE,
+            label: running ? ctx.i18n.t('navRunning') : ctx.i18n.t('title'),
+            codicon: running ? 'sync' : 'comment-discussion'
+          }
         },
         {
           id: 'open',
@@ -1856,8 +2019,17 @@ export default {
         }
       ])
     }
-    contributeChrome()
+    // The initial contribution and every running-state flip go through the
+    // subscription (nanostores subscribe fires immediately with the current
+    // value). Locale switches keep their own listener; both write the row from
+    // the current state, so the effects compose (running + new locale).
     ctx.i18n.onLocaleChange(contributeChrome)
+    ctx.onDispose(hasRunningExchange.subscribe(contributeChrome))
+
+    // The plugin-level running-state engine tracks in-flight exchanges for the
+    // sidebar row and the tab indicator. It owns its own task.update
+    // subscription (with the payload) and gateway.ready / retry reconciles.
+    startRunningStateEngine(ctx)
 
     // Live events: streaming exchange updates and new traffic records refresh
     // the matching queries. The task.update handler also marks the conversation
