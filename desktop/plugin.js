@@ -51,7 +51,7 @@ import {
 import { useEffect, useMemo, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 
-const VERSION = '0.1.4'
+const VERSION = '0.2.0'
 const PLUGIN_ID = 'hermes-a2a-ui'
 const PLUGIN_NAME = 'A2A Console'
 const PLUGIN_ROUTE = '/a2a'
@@ -129,10 +129,8 @@ export const bundles = {
     statusToken: 'Token',
     tokenConfigured: 'configured',
     tokenMissing: 'not configured',
-    statusTasks: 'Tasks',
     statusMetrics: 'Metrics',
     metricsValue: (inbound, outbound) => `${inbound} in / ${outbound} out`,
-    tasksValue: (active, terminal) => `${active} active / ${terminal} done`,
     tabOverview: 'Overview',
     tabConversations: 'Conversations',
     tabTasks: 'Tasks',
@@ -181,15 +179,9 @@ export const bundles = {
     localTasks: 'Local inbound tasks',
     peerTasks: 'Peer tasks',
     showLocalTasks: 'Local tasks',
-    tasksEmpty: 'No tasks in the live store',
-    adapterUnavailable: 'Adapter unavailable',
-    taskColumn: 'Task',
-    peerColumn: 'Peer',
-    stateColumn: 'State',
-    createdColumn: 'Created',
-    replyColumn: 'Reply',
+    localTasksUnavailable: 'Local inbound tasks are not available:',
+    localTasksReason: 'The console no longer reads the running adapter task store: the public plugin surface has no access path to it. Tasks stay with the agent that received them; the Tasks tab still lists the selected peer’s own task list.',
     rawJson: 'Raw JSON',
-    cancelTask: 'Cancel',
     peerTasksUnsupported: 'The peer card does not advertise a JSONRPC interface, so its task list is not reachable.',
     peerTasksFailed: 'Peer task listing failed',
     agentCard: 'Agent card',
@@ -251,7 +243,6 @@ export const bundles = {
     notifyRpcFailed: 'The raw request failed',
     notifyClearFailed: 'Clearing traffic failed',
     notifyDiscoverFailed: 'Discovery failed',
-    notifyTaskCancelFailed: 'Canceling the task failed'
   },
   zh: {
     title: 'A2A',
@@ -273,10 +264,8 @@ export const bundles = {
     statusToken: '令牌',
     tokenConfigured: '已配置',
     tokenMissing: '未配置',
-    statusTasks: '任务库',
     statusMetrics: '指标',
     metricsValue: (inbound, outbound) => `入 ${inbound} / 出 ${outbound}`,
-    tasksValue: (active, terminal) => `${active} 个进行中 / ${terminal} 个已结束`,
     tabOverview: '概览',
     tabConversations: '对话',
     tabTasks: '任务',
@@ -325,15 +314,9 @@ export const bundles = {
     localTasks: '本机入站任务',
     peerTasks: '对端任务',
     showLocalTasks: '本机任务',
-    tasksEmpty: '运行中的任务库里没有任务',
-    adapterUnavailable: '适配器不可用',
-    taskColumn: '任务',
-    peerColumn: '对端',
-    stateColumn: '状态',
-    createdColumn: '创建时间',
-    replyColumn: '回复',
+    localTasksUnavailable: '本机入站任务不可用：',
+    localTasksReason: '控制台不再读取运行中适配器的任务库（插件没有公开访问途径）。任务仍归接收它的智能体可见；「任务」标签继续提供所选对端自己的任务列表。',
     rawJson: '原始 JSON',
-    cancelTask: '取消',
     peerTasksUnsupported: '对端名片没有声明 JSONRPC 接口，拿不到它的任务列表。',
     peerTasksFailed: '对端任务列表获取失败',
     agentCard: '对端名片',
@@ -395,7 +378,6 @@ export const bundles = {
     notifyRpcFailed: '原始请求失败',
     notifyClearFailed: '清空流量失败',
     notifyDiscoverFailed: '发现失败',
-    notifyTaskCancelFailed: '取消任务失败'
   }
 }
 
@@ -493,7 +475,6 @@ export function createConsoleApi(ctx) {
     exchange: exchangeId => get(`/exchanges/${encodeURIComponent(exchangeId)}`),
     cancelExchange: exchangeId => post(`/exchanges/${encodeURIComponent(exchangeId)}/cancel`),
     tasks: peerName => (peerName ? get('/tasks', { peer: peerName }, PROBE_TIMEOUT_MS) : get('/tasks')),
-    cancelTask: taskId => post(`/tasks/${encodeURIComponent(taskId)}/cancel`),
     traffic: (limit = 200) => get('/traffic', { limit }),
     clearTraffic: () => ctx.rest('/traffic', { method: 'DELETE' }),
     rpc: payload => post('/rpc', payload),
@@ -752,7 +733,6 @@ function StatusChip({ children }) {
 
 function StatusStrip({ status, t }) {
   const metrics = status.metrics && typeof status.metrics === 'object' ? status.metrics : {}
-  const store = status.task_store && typeof status.task_store === 'object' ? status.task_store : {}
   const chips = [
     jsxs(StatusChip, {
       children: [
@@ -772,14 +752,6 @@ function StatusStrip({ status, t }) {
         status.token_configured ? t('tokenConfigured') : t('tokenMissing')
       ]
     }, 'token'),
-    store.available
-      ? jsxs(StatusChip, {
-        children: [
-          `${t('statusTasks')}: `,
-          t('tasksValue', Number(store.active) || 0, Number(store.terminal) || 0)
-        ]
-      }, 'tasks')
-      : null,
     Number.isFinite(Number(metrics.inbound_total)) && Number.isFinite(Number(metrics.outbound_total))
       ? jsxs(StatusChip, {
         children: [
@@ -869,7 +841,6 @@ function OverviewTab({ status, peersQuery, selectedPeer, onSelectPeer, t }) {
   const probes = list(peersQuery.data?.probes)
   const probeFor = name => probes.find(probe => probe && probe.name === name)
   const metrics = status?.metrics && typeof status?.metrics === 'object' ? status.metrics : {}
-  const store = status?.task_store && typeof status?.task_store === 'object' ? status.task_store : {}
   const consoleCounters = status?.console && typeof status?.console === 'object' ? status.console : {}
   return jsxs('div', {
     className: 'space-y-4',
@@ -916,9 +887,6 @@ function OverviewTab({ status, peersQuery, selectedPeer, onSelectPeer, t }) {
             className: 'grid gap-x-6 gap-y-2 p-3 pt-0 text-xs',
             style: { gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 14rem), 1fr))' },
             children: [
-              store.available
-                ? jsxs('div', { children: [`${t('statusTasks')}: `, t('tasksValue', Number(store.active) || 0, Number(store.terminal) || 0)] })
-                : jsx('div', { children: `${t('adapterUnavailable')}` }),
               Number.isFinite(Number(metrics.inbound_total)) && Number.isFinite(Number(metrics.outbound_total))
                 ? jsxs('div', { children: [`${t('statusMetrics')}: `, t('metricsValue', Number(metrics.inbound_total) || 0, Number(metrics.outbound_total) || 0)] })
                 : null,
@@ -1309,7 +1277,7 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
 
 // --- tasks ------------------------------------------------------------------------
 
-function TaskRow({ task, peerName, onCancel, t }) {
+function TaskRow({ task, peerName, t }) {
   const status = task.status && typeof task.status === 'object' ? task.status : {}
   return jsxs('div', {
     className: 'rounded-md border p-2 text-xs',
@@ -1320,8 +1288,7 @@ function TaskRow({ task, peerName, onCancel, t }) {
         children: [
           jsx('span', { className: 'font-mono', children: text(task.id) }),
           jsx(Badge, { variant: 'outline', children: text(status.state) }),
-          peerName ? jsx(Badge, { variant: 'muted', children: text(peerName) }) : null,
-          onCancel ? jsx(Button, { variant: 'outline', size: 'xs', onClick: () => onCancel(), children: t('cancelTask') }) : null
+          peerName ? jsx(Badge, { variant: 'muted', children: text(peerName) }) : null
         ]
       }),
       jsxs('div', {
@@ -1339,7 +1306,6 @@ function TaskRow({ task, peerName, onCancel, t }) {
 
 function TasksTab({ api, selectedPeer, t, notify }) {
   const [showPeer, setShowPeer] = useState(false)
-  const localQuery = useQuery({ queryKey: [PLUGIN_ID, 'tasks'], queryFn: () => api.tasks() })
   const peerQuery = useQuery({
     queryKey: [PLUGIN_ID, 'tasks', 'peer', selectedPeer],
     queryFn: () => api.tasks(selectedPeer),
@@ -1356,13 +1322,6 @@ function TasksTab({ api, selectedPeer, t, notify }) {
     card && card.reachable && card.card &&
     list(card.card.supportedInterfaces).some(iface => iface && iface.protocolBinding === 'JSONRPC')
   )
-  const cancelMutation = useMutation({
-    mutationFn: taskId => api.cancelTask(taskId),
-    onSuccess: () => localQuery.refetch(),
-    onError: error => notify(error, t('notifyTaskCancelFailed'))
-  })
-  const localTasks = list(localQuery.data?.tasks)
-  const localUnavailable = Boolean(localQuery.data && localQuery.data.available === false)
 
   return jsxs('div', {
     className: 'space-y-3',
@@ -1400,20 +1359,18 @@ function TasksTab({ api, selectedPeer, t, notify }) {
                 : peerQuery.data
                   ? jsx(ErrorLines, { payload: peerQuery.data, title: t('peerTasksFailed'), t })
                   : null
-        : localQuery.isLoading
-          ? jsx(PageSkeleton, {})
-          : localUnavailable
-            ? jsx('div', { className: 'text-xs', style: FAINT, children: text(localQuery.data?.reason) || t('adapterUnavailable') })
-            : localTasks.length
-              ? jsx('div', {
-                className: 'space-y-2',
-                children: localTasks.map(task => jsx(TaskRow, {
-                  task,
-                  onCancel: () => cancelMutation.mutate(task.id),
-                  t
-                }, `local-${text(task.id)}`))
-              })
-              : jsx(EmptyState, { title: t('tasksEmpty') })
+        : jsx(LocalTasksUnavailable, { t })
+    ]
+  })
+}
+
+function LocalTasksUnavailable({ t }) {
+  return jsxs('div', {
+    className: 'rounded-md border p-3 text-xs',
+    style: BORDER,
+    children: [
+      jsx('div', { className: 'font-medium', children: t('localTasksUnavailable') }),
+      jsx('div', { className: 'mt-1', style: FAINT, children: text(t('localTasksReason')) })
     ]
   })
 }

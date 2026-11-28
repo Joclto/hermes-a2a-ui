@@ -93,7 +93,10 @@ const FIXTURES = {
   threads: null,
   // Optional per-id exchange views / failures (fall back to FIXTURES.exchange when unset).
   exchanges: null,
-  exchangeErrors: null
+  exchangeErrors: null,
+  // Optional /tasks fixtures (fall back to undefined when unset).
+  tasks: null,
+  peerTasks: null
 }
 
 function statusDownFixture() {
@@ -107,6 +110,8 @@ function fixtureFor(queryKey) {
   if (kind === 'conversations') return FIXTURES.conversations
   if (kind === 'conversation') return (FIXTURES.threads && FIXTURES.threads[queryKey[2]]) || FIXTURES.thread
   if (kind === 'exchange') return FIXTURES.exchange
+  if (kind === 'tasks' && queryKey[2] === undefined && FIXTURES.tasks) return FIXTURES.tasks
+  if (kind === 'tasks' && queryKey[2] === 'peer' && queryKey[3] && FIXTURES.peerTasks) return FIXTURES.peerTasks
   return undefined
 }
 
@@ -456,7 +461,6 @@ await api.exchange('xchg-1')
 await api.cancelExchange('xchg-1')
 await api.tasks()
 await api.tasks('alpha')
-await api.cancelTask('task-1')
 await api.traffic(200)
 await api.clearTraffic()
 await api.rpc({ peer: 'alpha', method: 'GetTask', params: { id: 't-1' } })
@@ -1285,6 +1289,33 @@ assert.equal(timersOf('interval').length, 0, 'R23: the failed reconcile must not
 assert.equal(timersOf('timeout').length, 0, 'R23: no retry is scheduled after a settled first sync')
 assert.equal(notifications.length, 0, 'R23: a failed reconcile must not toast')
 
+// R24 — the Tasks tab: the local inbound area shows the backend's degradation reason
+// (no adapter language, no cancel button); the peer task flow is untouched.
+FIXTURES.tasks = { available: false, reason: 'the live inbound task store has no public plugin access path' }
+FIXTURES.peerTasks = {
+  available: true, reachable: true, supported: true, ok: true,
+  result: { tasks: [{ id: 'peer-task-9', status: { state: 'TASK_STATE_WORKING', timestamp: 1_700_000_100 }, reply: '' }] }
+}
+queryMode = 'ready'
+stateValues.clear()
+stateValues.set(1, 'tasks')
+const r24Tree = renderPage()
+const r24Text = textContent(r24Tree)
+assert.match(r24Text, /Local inbound tasks/, 'R24: the local section header must stay')
+assert.match(r24Text, /Local inbound tasks are not available:/, 'R24: the local section must lead with the unavailable note')
+assert.ok(!r24Text.includes('Cancel'), 'R24: no cancel button may appear in the Tasks tab')
+assert.ok(!r24Text.includes('Adapter'), 'R24: the removed adapter wording must be gone')
+stateValues.set(2, 'alpha') // useState #1 inside TasksTab is showPeer
+const r24PeerTree = renderPage()
+const r24PeerText = textContent(r24PeerTree)
+assert.match(r24PeerText, /Peer tasks/, 'R24: the peer toggle renders the peer list')
+assert.match(r24PeerText, /peer-task-9/, 'R24: peer task rows render as before')
+assert.ok(!r24PeerText.includes('no public plugin access path'),
+  'R24: the local reason must not leak into the peer view')
+stateValues.clear()
+FIXTURES.tasks = null
+FIXTURES.peerTasks = null
+
 // Cleanup: dispose everything the last registration leaked into the heap.
 for (const dispose of disposers.splice(0)) dispose()
 
@@ -1334,6 +1365,7 @@ process.stdout.write(JSON.stringify({
     safetyPollDrainsSet: true,
     localeSwitchWhileRunning: true,
     firstSyncRetriesQuietly: true,
-    pollStopsWithoutFetch: true
+    pollStopsWithoutFetch: true,
+    localTasksDegraded: true
   }
 }))
