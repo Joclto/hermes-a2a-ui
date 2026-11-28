@@ -35,12 +35,13 @@ the gateway), the **desktop page** (`desktop/plugin.js`, a native Hermes Desktop
 
 Two steps, like any Hermes plugin:
 
-1. Install the plugin package (clone or copy this repository into your plugins root, or
-   install it from the catalog once listed):
+1. Install the plugin package from GitHub (any `owner/repo` or Git URL works), or
+   clone/copy this repository into your plugins root as `hermes-a2a-ui/`:
    ```
-   <your plugins root>/hermes-a2a-ui/
+   hermes plugins install Joclto/hermes-a2a-ui
    ```
-2. Enable it and restart the dashboard/gateway:
+2. Enable it — this reloads plugins in the running gateway and ends with a line saying
+   whether a restart is needed:
    ```
    hermes plugins enable hermes-a2a-ui
    ```

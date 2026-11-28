@@ -27,11 +27,12 @@
 
 两步，与所有 Hermes 插件一致：
 
-1. 安装插件包（克隆或复制本仓库到你的插件根目录，或列入目录后从目录安装）：
+1. 安装插件包（支持 `owner/repo` 或 Git 地址；也可克隆/复制本仓库到你的插件根目录，
+   目录名为 `hermes-a2a-ui/`）：
    ```
-   <你的插件根目录>/hermes-a2a-ui/
+   hermes plugins install Joclto/hermes-a2a-ui
    ```
-2. 启用并重启网关：
+2. 启用（会让运行中的网关重载插件，并提示是否需要重启）：
    ```
    hermes plugins enable hermes-a2a-ui
    ```
