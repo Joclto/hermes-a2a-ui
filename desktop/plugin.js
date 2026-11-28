@@ -915,6 +915,13 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
   // this mount; dead ids are 404'd exchange ids a stale list must not re-adopt.
   const [suppressAutoAdopt, setSuppressAutoAdopt] = useState(false)
   const [deadExchanges, setDeadExchanges] = useState(() => new Set())
+  // The conversation the held exchange was started from (send success or adoption).
+  // It drives the single terminal follow below and is cleared together with the
+  // exchange (404 / "New conversation").
+  const [originContextId, setOriginContextId] = useState('')
+  // Signature "exchangeId:state" of the terminal transition already handled: the
+  // refetch-once + follow-once logic below must not rerun when the selection changes.
+  const [handledTerminal, setHandledTerminal] = useState('')
   const exchangeQuery = useQuery({
     queryKey: [PLUGIN_ID, 'exchange', exchangeId],
     queryFn: () => api.exchange(exchangeId),
@@ -934,6 +941,7 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
     mutationFn: payload => api.call(payload.peer, payload.message, payload.context_id),
     onSuccess: started => {
       setExchangeId(started.exchange_id)
+      if (started.context_id) setOriginContextId(started.context_id)
       if (started.context_id && !activeId) setActiveId(started.context_id)
       queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'conversations'] })
       // The worker persists the question right after /call returns — refetch the thread.
@@ -955,18 +963,35 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
     if (running) return
     const item = items.find(entry => entry.context_id === contextId)
     const adopt = item ? text(item.active_exchange_id) : ''
-    if (adopt && !deadExchanges.has(adopt) && adopt !== exchangeId) setExchangeId(adopt)
+    if (adopt && !deadExchanges.has(adopt) && adopt !== exchangeId) {
+      setExchangeId(adopt)
+      setOriginContextId(contextId)
+    }
   }
 
+  // Terminal handling fires exactly once per (exchange, state): refetch the list and
+  // the exchange's conversation, and follow the peer's final context a single time —
+  // only when it differs from the initiating conversation and the user is still
+  // waiting there. Selection otherwise belongs to the user, so this effect must never
+  // move it back on later clicks (the handledTerminal guard keeps both the
+  // invalidations and the follow from rerunning while the selection changes).
   useEffect(() => {
-    if (view && TERMINAL_EXCHANGE_STATES.includes(view.state)) {
-      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'conversations'] })
-      if (view.context_id) {
-        queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'conversation', view.context_id] })
-      }
-      if (view.context_id && view.context_id !== activeId) setActiveId(view.context_id)
+    if (!exchangeId || !view || !TERMINAL_EXCHANGE_STATES.includes(view.state)) return
+    const signature = `${exchangeId}:${view.state}`
+    if (handledTerminal === signature) return
+    setHandledTerminal(signature)
+    queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'conversations'] })
+    if (view.context_id) {
+      queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'conversation', view.context_id] })
     }
-  }, [view, activeId])
+    if (view.context_id && originContextId &&
+        view.context_id !== originContextId && activeId === originContextId) {
+      setActiveId(view.context_id)
+      // The exchange now lives on the final conversation; retag the origin so the
+      // same exchange can never follow a second time.
+      setOriginContextId(view.context_id)
+    }
+  }, [view, exchangeId, handledTerminal, originContextId, activeId])
 
   // The page component unmounts on navigation, so exchange state is component memory.
   // On mount and on every list refresh, adopt the newest conversation that carries a
@@ -980,6 +1005,7 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
     })
     if (!item) return
     setExchangeId(text(item.active_exchange_id))
+    setOriginContextId(text(item.context_id))
     if (!activeId) setActiveId(item.context_id)
   }, [items, exchangeId, activeId, suppressAutoAdopt, deadExchanges])
 
@@ -990,6 +1016,7 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
     if (!exchangeId || !isNotFound(exchangeQuery.error)) return
     setDeadExchanges(current => new Set(current).add(exchangeId))
     setExchangeId('')
+    setOriginContextId('')
   }, [exchangeQuery.error, exchangeId])
 
   const meta = items.find(item => item.context_id === activeId)
@@ -1001,6 +1028,14 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
   const threadHasReply = Boolean(view && view.reply &&
     TERMINAL_EXCHANGE_STATES.includes(view.state) &&
     messages.some(entry => entry.role === 'agent' && entry.text === view.reply))
+
+  // The exchange panel (progress + payload, working hint, cancel) belongs to the
+  // exchange's own conversation: it renders only while the selected conversation is
+  // the exchange's context — or the initiating one while the view has not loaded yet.
+  // On any other row only the list's running arc keeps marking the exchange.
+  const exchangeContextId = view && view.context_id ? text(view.context_id) : ''
+  const exchangePanelVisible = Boolean(exchangeId) &&
+    (exchangeContextId ? activeId === exchangeContextId : activeId === originContextId)
 
   const send = () => {
     const value = draft.trim()
@@ -1024,6 +1059,7 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
             onClick: () => {
               setActiveId('')
               setExchangeId('')
+              setOriginContextId('')
               // No auto-adoption for the rest of this mount: the user chose a blank
               // slate. Clicking a conversation row still adopts (see selectConversation).
               setSuppressAutoAdopt(true)
@@ -1064,8 +1100,8 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
                   })
                   : jsx('div', { className: 'text-xs', style: FAINT, children: t('threadEmpty') })
                 : null,
-              exchangeId ? jsx(ExchangeView, { view, hidePayload: threadHasReply, t }) : null,
-              running
+              exchangePanelVisible ? jsx(ExchangeView, { view, hidePayload: threadHasReply, t }) : null,
+              running && exchangePanelVisible
                 ? jsxs('div', {
                   className: 'flex items-center gap-2 text-xs',
                   style: MUTED,

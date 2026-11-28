@@ -134,6 +134,11 @@ def test_desktop_plugin_registers_native_surfaces_and_renders_all_states():
         "manualAdoptOnClick": True,
         "goneExchangeClearedQuietly": True,
         "newConversationSuppressesAdoption": True,
+        "selectionStaysOnSwitchAway": True,
+        "exchangePanelReturnsOnSwitchBack": True,
+        "runningPanelScopedToOwnConversation": True,
+        "terminalFollowMovesOnce": True,
+        "terminalRefetchFiresOnce": True,
     }
 
 

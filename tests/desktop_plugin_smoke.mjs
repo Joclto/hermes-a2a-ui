@@ -71,6 +71,8 @@ const FIXTURES = {
       { ts: 1_700_000_000, role: 'ROLE_USER', text: '<img src=x onerror=alert(1)>', task_id: 'task-1' }
     ]
   },
+  // Optional per-context-id thread fixtures (fall back to FIXTURES.thread when unset).
+  threads: null,
   // Optional per-id exchange views / failures (fall back to FIXTURES.exchange when unset).
   exchanges: null,
   exchangeErrors: null
@@ -85,7 +87,7 @@ function fixtureFor(queryKey) {
   if (kind === 'status') return queryMode === 'down' ? statusDownFixture() : FIXTURES.status
   if (kind === 'peers') return FIXTURES.peers
   if (kind === 'conversations') return FIXTURES.conversations
-  if (kind === 'conversation') return FIXTURES.thread
+  if (kind === 'conversation') return (FIXTURES.threads && FIXTURES.threads[queryKey[2]]) || FIXTURES.thread
   if (kind === 'exchange') return FIXTURES.exchange
   return undefined
 }
@@ -788,6 +790,181 @@ assert.ok(find(manualAfterNew, node => node.props && node.props['data-a2a-exchan
 assert.match(textContent(manualAfterNew), /Working…/)
 FIXTURES.exchange = null
 
+// R12–R16 — selection ownership, panel scoping and one-shot terminal handling.
+// Three conversations: ctx-abc (A), ctx-def (B), ctx-ghi (C), each with a
+// distinguishable thread.
+const threeConversations = conversationsWith([
+  { context_id: 'ctx-abc', message_count: 2, first_ts: 1_700_000_000, last_ts: 1_700_000_500, direction: 'outbound', peer: 'peer-alpha-label', origin: 'panel' },
+  { context_id: 'ctx-def', message_count: 1, first_ts: 1_700_000_100, last_ts: 1_700_000_200, direction: 'inbound', peer: null, origin: null },
+  { context_id: 'ctx-ghi', message_count: 1, first_ts: 1_700_000_150, last_ts: 1_700_000_250, direction: 'inbound', peer: null, origin: null }
+])
+FIXTURES.threads = {
+  'ctx-abc': { available: true, context_id: 'ctx-abc', count: 1, messages: [{ ts: 1_700_000_000, role: 'user', text: 'thread A message', task_id: 'task-a' }] },
+  'ctx-def': { available: true, context_id: 'ctx-def', count: 1, messages: [{ ts: 1_700_000_100, role: 'user', text: 'thread B message', task_id: 'task-b' }] },
+  'ctx-ghi': { available: true, context_id: 'ctx-ghi', count: 1, messages: [{ ts: 1_700_000_150, role: 'user', text: 'thread C message', task_id: 'task-c' }] }
+}
+const selectedRowOf = tree => conversationRows(tree).find(row =>
+  row.props.className.includes('bg-(--ui-row-active-background)'))
+const cancelButton = tree => find(tree, node => node.type === sdkValues.Button && node.props.children === 'Cancel')
+
+// R12 — a held completed exchange on A must not yank the selection back: clicking B
+// keeps B selected, renders B's thread, and shows neither A's panel nor its payload.
+FIXTURES.conversations = threeConversations
+FIXTURES.exchange = completedExchangeFixture // belongs to ctx-abc
+stateValues.clear()
+stateValues.set(1, 'conversations')
+stateValues.set(2, 'ctx-abc')
+stateValues.set(3, 'xchg-1')
+renderPage() // the one-shot terminal handling fires here
+const r12Held = renderPage() // guard committed; A selected with its panel
+assert.ok(find(r12Held, node => node.props && node.props['data-a2a-exchange'] === 'completed'),
+  'R12: the panel must show while A is selected')
+conversationRows(r12Held).find(row => textContent(row).includes('ctx-def')).props.onClick()
+const r12Tree = renderPage()
+const r12Selected = selectedRowOf(r12Tree)
+assert.ok(r12Selected && textContent(r12Selected).includes('ctx-def'),
+  'R12: the selection must stay on ctx-def after the effects ran')
+assert.ok(textContent(r12Tree).includes('thread B message'), 'R12: thread B must render')
+assert.ok(!textContent(r12Tree).includes('thread A message'), 'R12: thread A must not render')
+assert.ok(!find(r12Tree, node => node.props && node.props['data-a2a-exchange']),
+  'R12: no exchange view may render for A while B is selected')
+assert.ok(!textContent(r12Tree).includes(REPLY), 'R12: no payload of A may render while B is selected')
+const r12Again = renderPage()
+assert.ok(textContent(selectedRowOf(r12Again)).includes('ctx-def'),
+  'R12: repeated rendering must not move the selection back to A')
+
+// R13 — clicking back to A brings back A's thread and A's exchange panel.
+conversationRows(r12Again).find(row => textContent(row).includes('ctx-abc')).props.onClick()
+const r13Tree = renderPage()
+assert.ok(textContent(selectedRowOf(r13Tree)).includes('ctx-abc'), 'R13: the selection must be back on ctx-abc')
+assert.ok(find(r13Tree, node => node.props && node.props['data-a2a-exchange'] === 'completed'),
+  'R13: the exchange view must render again on A')
+assert.ok(find(r13Tree, node => node.type === 'details'), 'R13: the progress panel must render again')
+assert.ok(payloadReplyBox(r13Tree, REPLY), 'R13: the reply box must render (thread A lacks the answer)')
+assert.ok(textContent(r13Tree).includes('thread A message'), 'R13: thread A must render')
+
+// R14 — a running exchange belongs to its own conversation: away on B neither the
+// working hint nor the cancel button renders (the arc stays), back on A both return.
+FIXTURES.conversations = threeConversations
+FIXTURES.exchange = workingExchangeFixture // running on ctx-abc
+stateValues.clear()
+stateValues.set(1, 'conversations')
+stateValues.set(2, 'ctx-abc')
+stateValues.set(3, 'xchg-1')
+const r14Home = renderPage()
+assert.ok(textContent(r14Home).includes('Working…') && cancelButton(r14Home),
+  'R14: working hint and cancel must render while A is selected')
+conversationRows(r14Home).find(row => textContent(row).includes('ctx-def')).props.onClick()
+const r14Away = renderPage()
+assert.ok(textContent(selectedRowOf(r14Away)).includes('ctx-def'), 'R14: the selection must move to ctx-def')
+assert.ok(!textContent(r14Away).includes('Working…'), 'R14: no working hint while B is selected')
+assert.ok(!cancelButton(r14Away), 'R14: no cancel button while B is selected')
+const r14ArcRow = conversationRows(r14Away).find(row => textContent(row).includes('ctx-abc'))
+assert.ok(rowHasArc(r14ArcRow), 'R14: the running row must keep its arc while B is selected')
+conversationRows(r14Away).find(row => textContent(row).includes('ctx-abc')).props.onClick()
+const r14Back = renderPage()
+assert.ok(textContent(r14Back).includes('Working…') && cancelButton(r14Back),
+  'R14: working hint and cancel must come back on A')
+
+// R15 — the one-time follow: the exchange completes onto a different final conversation.
+const movedCompletion = {
+  exchange_id: 'xchg-1',
+  state: 'completed',
+  context_id: 'ctx-ghi', // the peer returned another conversation
+  reply: REPLY,
+  artifacts: [],
+  error: {},
+  progress: progressFixture
+}
+// Scenario 1 — the user is still on A when the exchange lands: the selection follows
+// to C exactly once and never snaps back.
+FIXTURES.conversations = conversationsWith([
+  { ...threeConversations.conversations[0], active_exchange_id: 'xchg-1' },
+  threeConversations.conversations[1],
+  threeConversations.conversations[2]
+])
+FIXTURES.exchange = workingExchangeFixture
+stateValues.clear()
+stateValues.set(1, 'conversations')
+renderPage() // the adoption effect claims the listed exchange (origin = A)
+const r15aRunning = renderPage()
+assert.ok(textContent(selectedRowOf(r15aRunning)).includes('ctx-abc'),
+  'R15: the adopted exchange must start selected on A')
+FIXTURES.exchange = movedCompletion
+const r15aFollowed = renderPage() // the follow fires here
+const r15aTree = renderPage()
+assert.ok(textContent(selectedRowOf(r15aTree)).includes('ctx-ghi'),
+  'R15: waiting on A, the selection must follow to the final conversation C')
+assert.ok(find(r15aTree, node => node.props && node.props['data-a2a-exchange'] === 'completed'),
+  'R15: the exchange panel must show on C')
+assert.ok(textContent(r15aTree).includes('thread C message'), 'R15: thread C must render')
+const r15aAgain = renderPage()
+assert.ok(textContent(selectedRowOf(r15aAgain)).includes('ctx-ghi'), 'R15: the follow must happen only once')
+conversationRows(r15aAgain).find(row => textContent(row).includes('ctx-abc')).props.onClick()
+const r15aLeft = renderPage()
+const r15aLeftAgain = renderPage()
+assert.ok(textContent(selectedRowOf(r15aLeftAgain)).includes('ctx-abc'),
+  'R15: leaving for A afterwards must not snap back to C')
+assert.ok(!find(r15aLeftAgain, node => node.props && node.props['data-a2a-exchange']),
+  'R15: A must not show the exchange panel that moved to C')
+
+// Scenario 2 — the user already moved to B before completion: the selection stays on
+// B; the panel shows on C and not on A.
+FIXTURES.conversations = conversationsWith([
+  { ...threeConversations.conversations[0], active_exchange_id: 'xchg-1' },
+  threeConversations.conversations[1],
+  threeConversations.conversations[2]
+])
+FIXTURES.exchange = workingExchangeFixture
+stateValues.clear()
+stateValues.set(1, 'conversations')
+renderPage() // adoption
+renderPage() // adoption committed
+conversationRows(renderPage()).find(row => textContent(row).includes('ctx-def')).props.onClick()
+const r15bAway = renderPage()
+assert.ok(textContent(selectedRowOf(r15bAway)).includes('ctx-def'), 'R15: the user must stay on B')
+FIXTURES.exchange = movedCompletion
+renderPage() // the terminal handling fires; the user is not on A, so no follow
+const r15bTree = renderPage()
+assert.ok(textContent(selectedRowOf(r15bTree)).includes('ctx-def'),
+  'R15: the follow must not fire once the user has left the initiating conversation')
+conversationRows(r15bTree).find(row => textContent(row).includes('ctx-ghi')).props.onClick()
+const r15bOnC = renderPage()
+assert.ok(find(r15bOnC, node => node.props && node.props['data-a2a-exchange'] === 'completed'),
+  'R15: the exchange panel must show on the final conversation C')
+conversationRows(r15bOnC).find(row => textContent(row).includes('ctx-abc')).props.onClick()
+const r15bOnA = renderPage()
+const r15bOnAAgain = renderPage()
+assert.ok(textContent(selectedRowOf(r15bOnAAgain)).includes('ctx-abc'), 'R15: A must stay selected')
+assert.ok(!find(r15bOnAAgain, node => node.props && node.props['data-a2a-exchange']),
+  'R15: A must show only its thread, never the moved exchange panel')
+assert.ok(textContent(r15bOnAAgain).includes('thread A message'), 'R15: thread A must render on A')
+
+// R16 — with a finished exchange held, clicking rows must not invalidate the list or
+// thread queries again: the terminal handling is keyed to (exchange, state), once.
+FIXTURES.conversations = threeConversations
+FIXTURES.exchange = completedExchangeFixture
+stateValues.clear()
+stateValues.set(1, 'conversations')
+stateValues.set(2, 'ctx-abc')
+stateValues.set(3, 'xchg-1')
+renderPage() // the one-shot terminal handling fires here
+renderPage() // guard committed
+const r16Base = renderPage()
+const listInvalidations = () => invalidations.filter(entry => entry.queryKey[1] === 'conversations').length
+const threadInvalidations = () => invalidations.filter(entry => entry.queryKey[1] === 'conversation').length
+const listBefore = listInvalidations()
+const threadBefore = threadInvalidations()
+assert.ok(listBefore > 0 && threadBefore > 0, 'R16: the terminal handling must have invalidated once')
+for (const row of conversationRows(r16Base)) {
+  row.props.onClick()
+  renderPage()
+}
+assert.equal(listInvalidations(), listBefore, 'R16: row clicks must not invalidate the list query')
+assert.equal(threadInvalidations(), threadBefore, 'R16: row clicks must not invalidate thread queries')
+FIXTURES.exchange = null
+FIXTURES.threads = null
+
 process.stdout.write(JSON.stringify({
   plugin: { id: plugin.id, name: plugin.name, version: plugin.version },
   route: route.data.path,
@@ -822,6 +999,11 @@ process.stdout.write(JSON.stringify({
     arcClearsWhenListFieldClears: true,
     manualAdoptOnClick: true,
     goneExchangeClearedQuietly: true,
-    newConversationSuppressesAdoption: true
+    newConversationSuppressesAdoption: true,
+    selectionStaysOnSwitchAway: true,
+    exchangePanelReturnsOnSwitchBack: true,
+    runningPanelScopedToOwnConversation: true,
+    terminalFollowMovesOnce: true,
+    terminalRefetchFiresOnce: true
   }
 }))
