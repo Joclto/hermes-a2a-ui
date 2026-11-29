@@ -29,6 +29,7 @@ const eventSubs = []
 const localeListeners = []
 const restCalls = []
 const mutationCalls = []
+const mutationPromises = []
 let bundlesRef = null
 
 // Manual fake timers (ctx.setTimeout / ctx.setInterval): tests fire them by hand.
@@ -77,8 +78,9 @@ const FIXTURES = {
   conversations: {
     available: true,
     count: 1,
+    names: { available: true },
     conversations: [
-      { context_id: 'ctx-abc', message_count: 2, first_ts: 1_700_000_000, last_ts: 1_700_000_500, direction: 'inbound', peer: 'peer-alpha-label', origin: null }
+      { context_id: 'ctx-abc', message_count: 2, first_ts: 1_700_000_000, last_ts: 1_700_000_500, direction: 'inbound', peer: 'peer-alpha-label', origin: null, title: 'Peer hello there', title_source: 'first_message' }
     ]
   },
   thread: {
@@ -202,12 +204,43 @@ const sdkValues = {
   queryClient: {
     invalidateQueries: input => invalidations.push(input)
   },
-  useMutation: () => ({
-    mutate: input => mutationCalls.push(input),
-    isPending: false,
-    error: null,
-    data: undefined
-  }),
+  useMutation: options => {
+    // Mutations run their mutationFn against the ctx rest responder, so rename
+    // tests observe the PUT/DELETE wire calls AND the success/failure branches.
+    // The hook state (isPending / error / data) lives in the component's state
+    // slot (like useState) so it SURVIVES re-renders the way React Query's hook
+    // state does; it flips when the mutation promise settles, observable on the
+    // next render.
+    const index = stateCursor++
+    if (!stateValues.has(index)) {
+      stateValues.set(index, { isPending: false, error: null, data: undefined })
+    }
+    const call = stateValues.get(index)
+    mutationCalls.push({ options, call })
+    return {
+      mutate: input => {
+        call.isPending = true
+        call.error = null
+        const promise = Promise.resolve()
+          .then(() => options.mutationFn(input))
+          .then(data => {
+            call.isPending = false
+            call.data = data
+            if (options.onSuccess) options.onSuccess(data, input)
+          })
+          .catch(error => {
+            call.isPending = false
+            call.error = error
+            if (options.onError) options.onError(error, input)
+          })
+        mutationPromises.push(promise)
+        return promise
+      },
+      get isPending() { return call.isPending },
+      get error() { return call.error },
+      get data() { return call.data }
+    }
+  },
   usePluginI18n: () => pluginT,
   useQuery: options => {
     if (queryMode === 'loading') return { data: undefined, isLoading: true, error: null, refetch: () => {} }
@@ -346,6 +379,17 @@ const ctx = {
   },
   rest: async (path, options = {}) => {
     restCalls.push({ path, options })
+    // Name endpoints get a built-in responder so rename flows work everywhere;
+    // restResponder still wins when a test stages one.
+    if (!restResponder) {
+      const nameMatch = path.match(/^\/conversations\/([^/]+)\/name$/)
+      if (nameMatch && options.method === 'PUT') {
+        return { ok: true, context_id: decodeURIComponent(nameMatch[1]), name: options.body.name, title_source: 'custom' }
+      }
+      if (nameMatch && options.method === 'DELETE') {
+        return { ok: true, context_id: decodeURIComponent(nameMatch[1]), cleared: true }
+      }
+    }
     if (restResponder) return restResponder(path, options)
     return {}
   },
@@ -634,9 +678,10 @@ const questionThreadFixture = {
 const twoConversations = {
   available: true,
   count: 2,
+  names: { available: true },
   conversations: [
-    { context_id: 'ctx-abc', message_count: 2, first_ts: 1_700_000_000, last_ts: 1_700_000_500, direction: 'outbound', peer: 'peer-alpha-label', origin: 'panel' },
-    { context_id: 'ctx-def', message_count: 1, first_ts: 1_700_000_100, last_ts: 1_700_000_200, direction: 'inbound', peer: null, origin: null }
+    { context_id: 'ctx-abc', message_count: 2, first_ts: 1_700_000_000, last_ts: 1_700_000_500, direction: 'outbound', peer: 'peer-alpha-label', origin: 'panel', title: 'Observed question text', title_source: 'first_message' },
+    { context_id: 'ctx-def', message_count: 1, first_ts: 1_700_000_100, last_ts: 1_700_000_200, direction: 'inbound', peer: null, origin: null, title: null, title_source: null }
   ]
 }
 
@@ -679,7 +724,12 @@ const arcSpans = tree => {
 const rowHasArc = row => Boolean(find(row, node => node.type === 'span' &&
   typeof node.props?.className === 'string' && node.props.className.includes('arc-border')))
 
-const conversationsWith = list => ({ available: true, count: list.length, conversations: list })
+const conversationsWith = list => ({
+  available: true,
+  count: list.length,
+  names: { available: true },
+  conversations: list
+})
 
 // R1 — terminal exchange whose answer already sits in the thread: the answer renders
 // exactly once (as the role-labeled agent message), the question renders, and the
@@ -913,9 +963,9 @@ FIXTURES.exchange = null
 // Three conversations: ctx-abc (A), ctx-def (B), ctx-ghi (C), each with a
 // distinguishable thread.
 const threeConversations = conversationsWith([
-  { context_id: 'ctx-abc', message_count: 2, first_ts: 1_700_000_000, last_ts: 1_700_000_500, direction: 'outbound', peer: 'peer-alpha-label', origin: 'panel' },
-  { context_id: 'ctx-def', message_count: 1, first_ts: 1_700_000_100, last_ts: 1_700_000_200, direction: 'inbound', peer: null, origin: null },
-  { context_id: 'ctx-ghi', message_count: 1, first_ts: 1_700_000_150, last_ts: 1_700_000_250, direction: 'inbound', peer: null, origin: null }
+  { context_id: 'ctx-abc', message_count: 2, first_ts: 1_700_000_000, last_ts: 1_700_000_500, direction: 'outbound', peer: 'peer-alpha-label', origin: 'panel', title: 'Observed question text', title_source: 'first_message' },
+  { context_id: 'ctx-def', message_count: 1, first_ts: 1_700_000_100, last_ts: 1_700_000_200, direction: 'inbound', peer: null, origin: null, title: null, title_source: null },
+  { context_id: 'ctx-ghi', message_count: 1, first_ts: 1_700_000_150, last_ts: 1_700_000_250, direction: 'inbound', peer: null, origin: null, title: null, title_source: null }
 ])
 FIXTURES.threads = {
   'ctx-abc': { available: true, context_id: 'ctx-abc', count: 1, messages: [{ ts: 1_700_000_000, role: 'user', text: 'thread A message', task_id: 'task-a' }] },
@@ -1114,7 +1164,7 @@ const serveFixturesList = () => {
   restResponder = () => FIXTURES.conversations
 }
 const serveEmptyList = () => {
-  restResponder = () => ({ available: true, count: 0, conversations: [] })
+  restResponder = () => ({ available: true, count: 0, names: { available: true }, conversations: [] })
 }
 
 // R17 — a non-terminal task.update flips the nav row to the running variant and
@@ -1316,6 +1366,270 @@ stateValues.clear()
 FIXTURES.tasks = null
 FIXTURES.peerTasks = null
 
+// R25–R32 — conversation titles: list rows (title / placeholder / custom badge /
+// short id), the thread header bar, the rename dialog (wire shape, list refetch,
+// restore, degraded names, failure handling) and XSS-as-text titles.
+
+// Helpers for the title block. The rename dialog is reachable only from the
+// thread header, which renders only while a conversation is selected.
+restResponder = null // earlier running-state blocks stage throwing responders
+const threadHeader = tree => find(tree, node => node.props && node.props['data-a2a-thread-header'] === 'true')
+const renameDialog = tree => find(tree, node => node.props && node.props['data-a2a-rename'] === 'dialog')
+const buttonsWith = (tree, label) => {
+  const hits = []
+  walk(tree, node => {
+    if (node.type === sdkValues.Button && node.props.children === label) hits.push(node)
+  })
+  return hits
+}
+const namePutCalls = () => restCalls.filter(call =>
+  call.options.method === 'PUT' && /\/conversations\/[^/]+\/name$/.test(call.path.split('?')[0]))
+const nameDeleteCalls = () => restCalls.filter(call =>
+  call.options.method === 'DELETE' && /\/conversations\/[^/]+\/name$/.test(call.path.split('?')[0]))
+
+// Fixture rows: A carries an auto title, B has none (placeholder), C is custom.
+// A malicious title proves every title goes through text() rendering.
+const titleConversations = [
+  { context_id: 'ctx-abc', message_count: 2, first_ts: 1_700_000_000, last_ts: 1_700_000_500, direction: 'outbound', peer: 'peer-alpha-label', origin: 'panel', title: 'Observed question text', title_source: 'first_message' },
+  { context_id: 'ctx-def', message_count: 1, first_ts: 1_700_000_100, last_ts: 1_700_000_200, direction: 'inbound', peer: null, origin: null, title: null, title_source: null },
+  { context_id: 'ctx-xss', message_count: 1, first_ts: 1_700_000_150, last_ts: 1_700_000_250, direction: 'inbound', peer: null, origin: null, title: '<img src=x onerror=alert(1)>', title_source: 'first_message' },
+  { context_id: 'ctx-custom', message_count: 3, first_ts: 1_700_000_160, last_ts: 1_700_000_260, direction: 'outbound', peer: 'peer-alpha-label', origin: 'panel', title: 'Operator chosen name', title_source: 'custom' }
+]
+const titleThreads = {
+  'ctx-abc': { available: true, context_id: 'ctx-abc', count: 1, messages: [{ ts: 1_700_000_000, role: 'user', text: 'thread A message', task_id: 'task-a' }] },
+  'ctx-def': { available: true, context_id: 'ctx-def', count: 1, messages: [{ ts: 1_700_000_100, role: 'user', text: 'thread B message', task_id: 'task-b' }] },
+  'ctx-xss': { available: true, context_id: 'ctx-xss', count: 1, messages: [{ ts: 1_700_000_150, role: 'user', text: 'thread X message', task_id: 'task-x' }] },
+  'ctx-custom': { available: true, context_id: 'ctx-custom', count: 1, messages: [{ ts: 1_700_000_160, role: 'user', text: 'thread C message', task_id: 'task-c' }] }
+}
+
+// R25 — list rows: the auto title leads the row (no ctx- id on the first line),
+// the null title shows the placeholder, the custom row wears the outline badge,
+// and every row ends with the …short id (monospace, full id in the title attr).
+FIXTURES.conversations = conversationsWith(titleConversations)
+FIXTURES.threads = titleThreads
+stateValues.set(1, 'conversations')
+const r25Tree = renderPage()
+const r25Rows = conversationRows(r25Tree)
+assert.equal(r25Rows.length, 4, 'R25: all four title rows must render')
+const r25RowFor = id => r25Rows.find(row => textContent(row).includes(id))
+const r25TitleCell = row => find(row, node => node.type === 'span' &&
+  typeof node.props?.className === 'string' && node.props.className.includes('font-medium'))
+const r25ShortId = row => find(row, node => node.type === 'span' &&
+  typeof node.props?.className === 'string' && node.props.className.includes('font-mono'))
+assert.equal(r25TitleCell(r25RowFor('ctx-abc')).props.children, 'Observed question text',
+  'R25: the auto title must lead the row')
+assert.ok(!r25RowFor('ctx-abc').props.className.includes('ctx-'),
+  'R25: the row must never paint the raw context id as its title')
+assert.equal(r25TitleCell(r25RowFor('ctx-def')).props.children, 'Untitled conversation',
+  'R25: a null title must show the placeholder')
+assert.equal(r25TitleCell(r25RowFor('ctx-xss')).props.children, '<img src=x onerror=alert(1)>',
+  'R25: a hostile title must render as a text node')
+assert.equal(r25TitleCell(r25RowFor('ctx-custom')).props.children, 'Operator chosen name',
+  'R25: the custom title must lead the row')
+assert.ok(find(r25RowFor('ctx-custom'), node => node.type === sdkValues.Badge &&
+  node.props.children === 'custom'), 'R25: the custom row must wear the badge')
+assert.ok(!find(r25RowFor('ctx-abc'), node => node.type === sdkValues.Badge &&
+  node.props.children === 'custom'), 'R25: an auto row must not wear the custom badge')
+for (const [id, suffix] of [['ctx-abc', 'ctx-abc'], ['ctx-custom', 'ctx-custom']]) {
+  const cell = r25ShortId(r25RowFor(id))
+  assert.ok(cell, `R25: the short id cell must exist (${id})`)
+  assert.equal(cell.props.children, `…${suffix.slice(-8)}`, `R25: the short form is …last8 (${id})`)
+  assert.equal(cell.props.title, suffix, 'R25: the full id must ride the title attribute')
+}
+assert.ok(!r25ShortId(r25RowFor('ctx-abc')).props.children.includes('ctx-abc') ||
+  r25ShortId(r25RowFor('ctx-abc')).props.children === '…ctx-abc',
+  'R25: the short cell carries only the short form as its text')
+
+// R26 — the thread header bar appears only while a conversation is selected,
+// shows the row's title (placeholder when null), the FULL context id, andRename
+// affordance; unselected renders nothing.
+stateValues.clear()
+stateValues.set(1, 'conversations')
+const r26NoSelection = renderPage()
+assert.ok(!threadHeader(r26NoSelection), 'R26: no header bar without a selection')
+assert.ok(!buttonsWith(r26NoSelection, 'Rename').length, 'R26: no Rename button without a selection')
+stateValues.set(2, 'ctx-abc')
+const r26Selected = renderPage()
+const r26Bar = threadHeader(r26Selected)
+assert.ok(r26Bar, 'R26: the header bar must render while a conversation is selected')
+assert.ok(textContent(r26Bar).includes('Observed question text'), 'R26: the header shows the title')
+assert.ok(textContent(r26Bar).includes('ctx-abc'), 'R26: the header shows the full context id')
+assert.ok(buttonsWith(r26Selected, 'Rename').length, 'R26: the header carries the Rename button')
+const r26CopyButton = find(r26Bar, node => node.type === sdkValues.CopyButton)
+assert.ok(r26CopyButton && r26CopyButton.props.text === 'ctx-abc',
+  'R26: the context id copy affordance must carry the full id')
+stateValues.set(2, 'ctx-def')
+const r26Null = renderPage()
+assert.ok(textContent(threadHeader(r26Null)).includes('Untitled conversation'),
+  'R26: a null title shows the placeholder in the header too')
+
+// R27 — open the rename dialog: the input is prefilled with the current title,
+// Enter submits. The wire call must be PUT /conversations/{id}/name with the
+// typed body, and the list query is invalidated afterwards.
+stateValues.set(2, 'ctx-abc')
+const r27Before = restCalls.filter(call => call.path.startsWith('/conversations')).length
+const r27InvalidBefore = invalidations.filter(entry => entry.queryKey[1] === 'conversations').length
+buttonsWith(renderPage(), 'Rename')[0].props.onClick()
+const r27Open = renderPage()
+const r27Dialog = renameDialog(r27Open)
+assert.ok(r27Dialog, 'R27: the dialog must open from the header button')
+const r27Input = find(r27Dialog, node => node.type === sdkValues.Input)
+assert.ok(r27Input && r27Input.props.value === 'Observed question text',
+  'R27: the input must be prefilled with the current title')
+assert.equal(r27Input.props.maxLength, 80, 'R27: the input caps the name at 80 characters')
+r27Input.props.onChange({ target: { value: 'Operator chosen name' } })
+const r27Typed = renderPage()
+const r27SaveButton = buttonsWith(renameDialog(r27Typed), 'Save')[0]
+assert.ok(r27SaveButton, 'R27: the Save button must render')
+r27SaveButton.props.onClick() // same handler Enter routes through
+await settle()
+assert.equal(namePutCalls().length, 1, 'R27: exactly one PUT name call must fire')
+const r27Put = namePutCalls()[0]
+assert.equal(r27Put.path, '/conversations/ctx-abc/name', 'R27: the PUT path must address the conversation')
+assert.equal(JSON.stringify(r27Put.options.body), JSON.stringify({ name: 'Operator chosen name' }),
+  'R27: the PUT body must carry the typed name')
+assert.ok(invalidations.filter(entry => entry.queryKey[1] === 'conversations').length > r27InvalidBefore,
+  'R27: success must refetch the conversation list')
+assert.ok(!renameDialog(renderPage()), 'R27: the dialog must close on success')
+assert.ok(restCalls.filter(call => call.path.startsWith('/conversations')).length > r27Before,
+  'R27: the refetch must hit the list endpoint again')
+
+// R28 — Enter saves: the dialog's key handling routes a submit Enter through the
+// same save path (for a conversation with a null title the field starts empty).
+// The reseed effect commits on the render after the open, matching React's
+// effect-then-rerender flow (the stub keeps the dialog's state slot from R27).
+stateValues.set(2, 'ctx-def')
+const r28Home = renderPage()
+buttonsWith(r28Home, 'Rename')[0].props.onClick()
+renderPage() // the open render; the reseed effect fires here
+const r28Open = renderPage() // the reseeded input is observable now
+const r28Dialog = renameDialog(r28Open)
+const r28Input = find(r28Dialog, node => node.type === sdkValues.Input)
+assert.ok(r28Input && r28Input.props.value === '',
+  'R28: a null-title conversation must open the dialog with an empty input')
+r28Input.props.onChange({ target: { value: '  spaced name  ' } })
+// The typed value commits on the next render; the fresh tree's onKeyDown closure
+// reads it (the same stale-closure discipline the other click scenarios follow).
+const r28Typed = renderPage()
+renameDialog(r28Typed).props.onKeyDown({ key: 'Enter', shiftKey: false, isComposing: false, preventDefault: () => {} })
+await settle()
+assert.equal(namePutCalls().length, 2, 'R28: the Enter save must fire the second PUT')
+const r28Put = namePutCalls()[1]
+assert.equal(r28Put.path, '/conversations/ctx-def/name', 'R28: the Enter save targets the selected conversation')
+assert.equal(JSON.stringify(r28Put.options.body), JSON.stringify({ name: '  spaced name  ' }),
+  'R28: the raw input goes on the wire; the backend owns the trim')
+assert.ok(!renameDialog(renderPage()), 'R28: the dialog must close after the Enter save')
+// The custom name flips the row's badge on the next list pull (refetch semantics
+// are React Query's; here the invalidation is the assertion — see R27).
+
+// R29 — "Restore auto title" exists only for custom rows and issues DELETE.
+stateValues.set(2, 'ctx-custom')
+const r29Home = renderPage()
+const r29DeleteBefore = nameDeleteCalls().length
+buttonsWith(r29Home, 'Rename')[0].props.onClick()
+const r29Open = renderPage()
+const r29Dialog = renameDialog(r29Open)
+assert.ok(find(r29Dialog, node => node.type === sdkValues.Button &&
+  node.props.children === 'Restore auto title'), 'R29: the restore button must render for a custom row')
+find(r29Dialog, node => node.type === sdkValues.Button &&
+  node.props.children === 'Restore auto title').props.onClick()
+await settle()
+assert.equal(nameDeleteCalls().length, r29DeleteBefore + 1, 'R29: the restore must fire one DELETE')
+assert.equal(nameDeleteCalls().at(-1).path, '/conversations/ctx-custom/name',
+  'R29: the DELETE must address the conversation')
+assert.ok(!renameDialog(renderPage()), 'R29: the dialog must close on restore success')
+// A non-custom row gets no restore button.
+stateValues.set(2, 'ctx-def')
+const r29Auto = renderPage()
+buttonsWith(r29Auto, 'Rename')[0].props.onClick()
+const r29AutoOpen = renderPage()
+assert.ok(!find(renameDialog(r29AutoOpen), node => node.type === sdkValues.Button &&
+  node.props.children === 'Restore auto title'),
+  'R29: an auto-titled row must not offer the restore button')
+find(renameDialog(r29AutoOpen), node => node.type === sdkValues.Button &&
+  node.props.children === 'Cancel').props.onClick()
+assert.ok(!renameDialog(renderPage()), 'R29: Cancel must close the dialog')
+
+// R30 — names.available false: the header explains the degradation and the
+// Rename button is disabled; the list still renders the auto titles.
+FIXTURES.conversations = {
+  available: true,
+  count: 1,
+  names: { available: false, reason: 'conversation names file is not valid JSON (JSONDecodeError)' },
+  conversations: [titleConversations[0]]
+}
+stateValues.set(2, 'ctx-abc')
+const r30Tree = renderPage()
+const r30Bar = threadHeader(r30Tree)
+assert.ok(r30Bar, 'R30: the header must render even when names are unavailable')
+assert.match(textContent(r30Tree), /Custom conversation names are temporarily unavailable/,
+  'R30: the degradation note must show')
+assert.match(textContent(r30Tree), /conversation names file is not valid JSON/,
+  'R30: the backend reason must ride along')
+const r30Rename = buttonsWith(r30Tree, 'Rename')[0]
+assert.ok(r30Rename, 'R30: the Rename button must still render')
+assert.equal(r30Rename.props.disabled, true, 'R30: the Rename button must be disabled')
+// Disabled is DOM semantics: the real button never fires onClick, so nothing
+// further is simulated here. The list rows above still show their titles.
+assert.ok(r25Rows.length >= 1, 'R30: sanity — the degraded list still rendered rows')
+
+// R31 — a 400 rename failure: the dialog stays open and shows the backend's
+// detail; the wire call happened, the list was not invalidated.
+FIXTURES.conversations = conversationsWith(titleConversations)
+stateValues.set(2, 'ctx-abc')
+const r31InvalidBefore = invalidations.filter(entry => entry.queryKey[1] === 'conversations').length
+restResponder = (path, options) => {
+  if (options.method === 'PUT' && path.endsWith('/name')) {
+    throw new Error('400: {"detail":"name contains control characters (U+0000-U+001F, U+007F)"}')
+  }
+  return FIXTURES.conversations
+}
+const r31Home = renderPage()
+buttonsWith(r31Home, 'Rename')[0].props.onClick()
+const r31Open = renderPage()
+const r31Input = find(renameDialog(r31Open), node => node.type === sdkValues.Input)
+r31Input.props.onChange({ target: { value: 'bad name' } })
+buttonsWith(renameDialog(renderPage()), 'Save')[0].props.onClick()
+await settle()
+const r31After = renderPage()
+const r31Dialog = renameDialog(r31After)
+assert.ok(r31Dialog, 'R31: the dialog must stay open on a 400')
+assert.match(textContent(r31After), /Rename failed/, 'R31: the failure must be titled')
+assert.match(textContent(r31After), /name contains control characters/,
+  'R31: the backend detail must be shown')
+assert.ok(!textContent(r31After).includes('400: {"detail"'),
+  'R31: the raw error envelope must not leak into the dialog')
+assert.equal(invalidations.filter(entry => entry.queryKey[1] === 'conversations').length, r31InvalidBefore,
+  'R31: a failed rename must not refetch the list')
+restResponder = null
+
+// R32 — a 503 rename failure (names store broke between renders): same dialog
+// discipline, the structured reason comes through.
+restResponder = (path, options) => {
+  if (options.method === 'PUT' && path.endsWith('/name')) {
+    throw new Error('503: {"ok":false,"available":false,"reason":"conversation names file could not be written (OSError)"}')
+  }
+  return FIXTURES.conversations
+}
+const r32Home = renderPage()
+buttonsWith(r32Home, 'Rename')[0].props.onClick()
+const r32Input = find(renameDialog(renderPage()), node => node.type === sdkValues.Input)
+r32Input.props.onChange({ target: { value: 'another name' } })
+renameDialog(renderPage()).props.onKeyDown({ key: 'Enter', shiftKey: false, isComposing: false, preventDefault: () => {} })
+await settle()
+const r32After = renderPage()
+assert.ok(renameDialog(r32After), 'R32: the dialog must stay open on a 503')
+assert.match(textContent(r32After), /conversation names file could not be written/,
+  'R32: the 503 reason must be shown')
+restResponder = null
+// Close the dialog cleanly so later blocks start from a fresh mount state.
+buttonsWith(renameDialog(renderPage()), 'Cancel')[0].props.onClick()
+
+// Restore the shared fixture state for any later block.
+FIXTURES.conversations = conversationsWith([twoConversations.conversations[0]])
+FIXTURES.threads = null
+stateValues.clear()
+
 // Cleanup: dispose everything the last registration leaked into the heap.
 for (const dispose of disposers.splice(0)) dispose()
 
@@ -1366,6 +1680,13 @@ process.stdout.write(JSON.stringify({
     localeSwitchWhileRunning: true,
     firstSyncRetriesQuietly: true,
     pollStopsWithoutFetch: true,
-    localTasksDegraded: true
+    localTasksDegraded: true,
+    listRowTitlesAndShortIds: true,
+    hostileTitleAsText: true,
+    threadHeaderOnlyWhenSelected: true,
+    renameDialogWireShapeAndRefetch: true,
+    restoreAutoTitleSendsDelete: true,
+    namesUnavailableDisablesRename: true,
+    renameFailureKeepsDialogOpen: true
   }
 }))

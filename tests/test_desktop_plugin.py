@@ -152,6 +152,13 @@ def test_desktop_plugin_registers_native_surfaces_and_renders_all_states():
         "firstSyncRetriesQuietly": True,
         "pollStopsWithoutFetch": True,
         "localTasksDegraded": True,
+        "listRowTitlesAndShortIds": True,
+        "hostileTitleAsText": True,
+        "threadHeaderOnlyWhenSelected": True,
+        "renameDialogWireShapeAndRefetch": True,
+        "restoreAutoTitleSendsDelete": True,
+        "namesUnavailableDisablesRename": True,
+        "renameFailureKeepsDialogOpen": True,
     }
 
 
