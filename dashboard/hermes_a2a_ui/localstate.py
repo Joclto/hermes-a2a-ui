@@ -406,8 +406,11 @@ def conversations_list() -> dict:
 
         return {"available": False, "reason": exc.detail if isinstance(exc, PluginUnavailable) else str(exc)}
     audit_index = _audit_index()
-    from . import state
+    from . import safety, state
+    from . import names as conversation_names
 
+    custom_map, names_error = conversation_names.lookup_map()
+    secrets = safety.known_secrets()
     items = []
     for context_id in list_conversations():
         entries = load_conversation(context_id, limit=0)
@@ -416,6 +419,8 @@ def conversations_list() -> dict:
         first_task_id = str(entries[0].get("task_id") or "")
         audit_rec = audit_index.get(first_task_id) or {}
         first_input = str(entries[0].get("input_id") or "")
+        title, title_source = conversation_names.resolve_title(
+            entries, custom_map.get(context_id), secrets)
         items.append({
             "context_id": context_id,
             "message_count": len(entries),
@@ -425,9 +430,14 @@ def conversations_list() -> dict:
             "peer": audit_rec.get("peer") or None,
             "origin": "panel" if first_input.startswith("hermes-a2a-ui:") else None,
             "active_exchange_id": state.exchanges.active_for_context(context_id),
+            "title": title,
+            "title_source": title_source,
         })
     items.sort(key=lambda item: (item.get("last_ts") or 0), reverse=True)
-    return {"available": True, "count": len(items), "conversations": items}
+    payload: dict[str, Any] = {"available": True, "count": len(items), "conversations": items,
+                               "names": ({"available": False, "reason": names_error}
+                                         if names_error else {"available": True})}
+    return payload
 
 
 def conversation_messages(context_id: str, limit: int) -> dict:

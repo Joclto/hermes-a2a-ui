@@ -325,6 +325,40 @@ def conversation(context_id: str, limit: int = Query(default=200, ge=1, le=200))
     return result
 
 
+class ConversationNameBody(BaseModel):
+    name: str = Field(min_length=1)
+
+
+@router.put("/conversations/{context_id}/name")
+def set_conversation_name(context_id: str, body: ConversationNameBody) -> dict:
+    from . import names
+
+    if not names.context_id_is_valid(context_id):
+        raise HTTPException(status_code=400, detail=(
+            "context_id must match ^[A-Za-z0-9_.:-]{1,128}$"))
+    try:
+        stored = names.set_name(context_id, body.name)
+    except names.NameValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except names.NameStoreUnavailable as exc:
+        return {"ok": False, "available": False, "reason": exc.reason}
+    return {"ok": True, "context_id": context_id, "name": stored, "title_source": "custom"}
+
+
+@router.delete("/conversations/{context_id}/name")
+def clear_conversation_name(context_id: str) -> dict:
+    from . import names
+
+    if not names.context_id_is_valid(context_id):
+        raise HTTPException(status_code=400, detail=(
+            "context_id must match ^[A-Za-z0-9_.:-]{1,128}$"))
+    try:
+        cleared = names.clear_name(context_id)
+    except names.NameStoreUnavailable as exc:
+        return {"ok": False, "available": False, "reason": exc.reason}
+    return {"ok": True, "context_id": context_id, "cleared": cleared}
+
+
 # --- Tasks --------------------------------------------------------------------------------------
 # Only the peer form is live. The live inbound task store was removed (catalog rule 9:
 # listing/detail/cancel all need the running adapter object and the public plugin surface
