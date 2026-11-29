@@ -702,7 +702,7 @@ function Card({ className = '', children, ...rest }) {
 
 function Field({ label, children }) {
   return jsxs('label', {
-    className: 'flex min-w-[10rem] flex-1 flex-col gap-1.5',
+    className: 'flex min-w-40 flex-1 flex-col gap-1.5',
     children: [
       jsx('span', { className: 'text-xs font-medium', style: MUTED, children: label }),
       children
@@ -766,7 +766,7 @@ function PageSkeleton() {
     children: [
       jsx(Skeleton, { className: 'h-8 w-72' }),
       jsx(Skeleton, { className: 'h-24 w-full' }),
-      jsx(Skeleton, { className: 'h-64 w-full' })
+      jsx(Skeleton, { className: 'w-full', style: { height: '16rem' } })
     ]
   })
 }
@@ -957,8 +957,8 @@ function OverviewTab({ status, peersQuery, selectedPeer, onSelectPeer, t }) {
             ]
           }),
           jsxs('div', {
-            className: 'grid gap-x-6 gap-y-2 p-3 pt-0 text-xs',
-            style: { gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 14rem), 1fr))' },
+            className: 'grid gap-y-2 p-3 pt-0 text-xs',
+            style: { columnGap: '1.5rem', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 14rem), 1fr))' },
             children: [
               Number.isFinite(Number(metrics.inbound_total)) && Number.isFinite(Number(metrics.outbound_total))
                 ? jsxs('div', { children: [`${t('statusMetrics')}: `, t('metricsValue', Number(metrics.inbound_total) || 0, Number(metrics.outbound_total) || 0)] })
