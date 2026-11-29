@@ -243,6 +243,19 @@ export const bundles = {
     notifyRpcFailed: 'The raw request failed',
     notifyClearFailed: 'Clearing the request log failed',
     notifyDiscoverFailed: 'Discovery failed',
+    rename: 'Rename',
+    renameTitle: 'Rename conversation',
+    renameHint: 'Names stay on this machine and are never sent to peers.',
+    nameLabel: 'Name',
+    save: 'Save',
+    restoreAutoTitle: 'Restore auto title',
+    untitledConversation: 'Untitled conversation',
+    customTitleBadge: 'custom',
+    renameFailed: 'Rename failed',
+    restoreFailed: 'Restore failed',
+    namesUnavailable: reason => (reason
+      ? `Custom conversation names are temporarily unavailable: ${reason}`
+      : 'Custom conversation names are temporarily unavailable'),
   },
   zh: {
     title: 'A2A',
@@ -378,6 +391,19 @@ export const bundles = {
     notifyRpcFailed: '原始请求失败',
     notifyClearFailed: '清空请求记录失败',
     notifyDiscoverFailed: '发现失败',
+    rename: '重命名',
+    renameTitle: '重命名对话',
+    renameHint: '名称只保存在本机，不会发送给对端。',
+    nameLabel: '名称',
+    save: '保存',
+    restoreAutoTitle: '恢复自动标题',
+    untitledConversation: '未命名对话',
+    customTitleBadge: '自定',
+    renameFailed: '重命名失败',
+    restoreFailed: '恢复自动标题失败',
+    namesUnavailable: reason => (reason
+      ? `自定义对话名称暂时不可用：${reason}`
+      : '自定义对话名称暂时不可用'),
   }
 }
 
@@ -459,11 +485,51 @@ function isNotFound(error) {
   return /^404[:\s]/.test(String(error.message || ''))
 }
 
+// ctx.rest rejects HTTP >= 400 with an Error whose message is the status code, a
+// colon, and the raw body. The name endpoints answer with a JSON object (400 detail,
+// 503 reason), so pull the object back out and prefer its human-readable field.
+function restErrorDetail(error, pick = []) {
+  if (!error) return ''
+  const message = error instanceof Error ? error.message : String(error)
+  const start = message.indexOf('{')
+  if (start >= 0) {
+    try {
+      const parsed = JSON.parse(message.slice(start))
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const key of pick) {
+          if (typeof parsed[key] === 'string' && parsed[key]) return parsed[key]
+        }
+      }
+    } catch (_) {
+      // fall through to the raw message
+    }
+  }
+  return message
+}
+
+function conversationTitle(item, t) {
+  const title = item && typeof item.title === 'string' && item.title ? item.title : ''
+  return title || t('untitledConversation')
+}
+
+function titleIsCustom(item) {
+  return Boolean(item && item.title_source === 'custom' &&
+    typeof item.title === 'string' && item.title)
+}
+
+function shortContextId(contextId) {
+  const value = text(contextId)
+  if (!value) return ''
+  return `…${value.slice(-8)}`
+}
+
 // --- REST surface ---------------------------------------------------------------
 
 export function createConsoleApi(ctx) {
   const get = (path, params = {}, timeoutMs = LIST_TIMEOUT_MS) => ctx.rest(makePath(path, params), { timeoutMs })
   const post = (path, body) => ctx.rest(path, { method: 'POST', body })
+  const put = (path, body) => ctx.rest(path, { method: 'PUT', body })
+  const del = path => ctx.rest(path, { method: 'DELETE' })
   return {
     status: () => get('/status'),
     peersProbed: () => get('/peers', { probe: 1 }, PROBE_TIMEOUT_MS),
@@ -471,6 +537,8 @@ export function createConsoleApi(ctx) {
     discover: url => ctx.rest('/discover', { method: 'POST', body: { url }, timeoutMs: PROBE_TIMEOUT_MS }),
     conversations: () => get('/conversations'),
     conversation: (contextId, limit = 200) => get(`/conversations/${encodeURIComponent(contextId)}`, { limit }),
+    setConversationName: (contextId, name) => put(`/conversations/${encodeURIComponent(contextId)}/name`, { name }),
+    clearConversationName: contextId => del(`/conversations/${encodeURIComponent(contextId)}/name`),
     call: (peer, message, contextId) => post('/call', { peer, message, context_id: contextId || '' }),
     exchange: exchangeId => get(`/exchanges/${encodeURIComponent(exchangeId)}`),
     cancelExchange: exchangeId => post(`/exchanges/${encodeURIComponent(exchangeId)}/cancel`),
@@ -942,8 +1010,13 @@ function ConversationList({ items, activeId, runningId, onSelect, t }) {
             jsxs('div', {
               className: 'flex items-center justify-between gap-2',
               children: [
-                jsx('span', { className: 'min-w-0 truncate font-mono', children: text(item.context_id) }),
-                jsx(Badge, { variant: 'outline', children: originBadge(item, t) })
+                jsx('span', { className: 'min-w-0 truncate font-medium', children: conversationTitle(item, t) }),
+                jsxs(Fragment, {
+                  children: [
+                    titleIsCustom(item) ? jsx(Badge, { variant: 'outline', children: t('customTitleBadge') }) : null,
+                    jsx(Badge, { variant: 'outline', children: originBadge(item, t) })
+                  ]
+                })
               ]
             }),
             jsxs('div', {
@@ -954,11 +1027,182 @@ function ConversationList({ items, activeId, runningId, onSelect, t }) {
                 jsx('span', { className: 'shrink-0', children: t('messagesCount', Number(item.message_count) || 0) })
               ]
             }),
-            jsx('div', { style: FAINT, children: formatTs(item.last_ts) })
+            jsxs('div', {
+              className: 'flex items-center justify-between gap-2',
+              style: FAINT,
+              children: [
+                jsx('span', { className: 'min-w-0 truncate', children: formatTs(item.last_ts) }),
+                jsx('span', {
+                  className: 'shrink-0 font-mono',
+                  title: text(item.context_id),
+                  children: shortContextId(item.context_id)
+                })
+              ]
+            })
           ]
         }, `conv-${text(item.context_id)}`)
       })
     })
+  })
+}
+
+// Rename dialog: same Dialog vocabulary as the card tab's discover dialog. Enter
+// saves, Escape cancels (Radix owns Escape via onOpenChange); while a save or a
+// restore is pending every control is disabled. Failures keep the dialog open and
+// render the backend's reason inline — the same border-box error style as ErrorLines.
+// The stored value may differ from the input (trim + credential masking), so the
+// response's `name` is the truth the caller refetches with.
+function RenameDialog({ open, onOpenChange, api, contextId, currentTitle, custom, onSaved, t }) {
+  const [name, setName] = useState(currentTitle)
+  // Reseed the field from the row's current title each time the dialog opens.
+  useEffect(() => {
+    if (open) setName(currentTitle)
+  }, [open, currentTitle])
+  const saveMutation = useMutation({
+    mutationFn: value => api.setConversationName(contextId, value),
+    onSuccess: () => {
+      onOpenChange(false)
+      onSaved()
+    },
+    onError: () => {}
+  })
+  const restoreMutation = useMutation({
+    mutationFn: () => api.clearConversationName(contextId),
+    onSuccess: () => {
+      onOpenChange(false)
+      onSaved()
+    },
+    onError: () => {}
+  })
+  const pending = saveMutation.isPending || restoreMutation.isPending
+  const restorePending = restoreMutation.isPending
+  const errorPayload = saveMutation.error
+    ? { reason: restErrorDetail(saveMutation.error, ['detail', 'reason']) }
+    : restoreMutation.error
+      ? { reason: restErrorDetail(restoreMutation.error, ['reason']) }
+      : null
+  const errorTitle = restoreMutation.error ? t('restoreFailed') : t('renameFailed')
+  const save = () => {
+    if (pending || !name.trim()) return
+    saveMutation.mutate(name)
+  }
+  return jsxs(Dialog, {
+    open,
+    onOpenChange,
+    children: [
+      // Radix renders the content only while open; mirror that here so the closed
+      // dialog's controls (its Cancel button included) never leak into other views.
+      open ? jsx(DialogContent, {
+        className: 'max-w-md',
+        children: jsxs('div', {
+          'data-a2a-rename': 'dialog',
+          className: 'space-y-3',
+          onKeyDown: event => {
+            if (isSubmitEnter(event)) {
+              event.preventDefault()
+              save()
+            }
+          },
+          children: [
+            jsxs(DialogHeader, {
+              children: [
+                jsx(DialogTitle, { children: t('renameTitle') }),
+                jsx(DialogDescription, { children: t('renameHint') })
+              ]
+            }),
+            jsx(Field, {
+              label: t('nameLabel'),
+              children: jsx(Input, {
+                value: name,
+                onChange: event => setName(event.target.value),
+                maxLength: 80,
+                disabled: pending,
+                autoFocus: true,
+                placeholder: t('nameLabel')
+              })
+            }),
+            errorPayload ? jsx(ErrorLines, { payload: errorPayload, title: errorTitle, t }) : null,
+            jsxs('div', {
+              className: 'flex flex-wrap items-center justify-end gap-2',
+              children: [
+                custom
+                  ? jsx(Button, {
+                    variant: 'secondary',
+                    size: 'sm',
+                    onClick: () => restoreMutation.mutate(),
+                    disabled: pending,
+                    children: restorePending ? t('working') : t('restoreAutoTitle')
+                  })
+                  : null,
+                jsx(Button, {
+                  variant: 'secondary',
+                  size: 'sm',
+                  onClick: () => onOpenChange(false),
+                  disabled: pending,
+                  children: t('cancel')
+                }),
+                jsx(Button, {
+                  size: 'sm',
+                  onClick: save,
+                  disabled: pending || !name.trim(),
+                  children: saveMutation.isPending ? t('working') : t('save')
+                })
+              ]
+            })
+          ]
+        })
+      }) : null
+    ]
+  })
+}
+
+// The thread's title bar: the row's title, the full context id with the raw-JSON
+// copy affordance, and the Rename entry. Only rendered while a conversation is
+// selected; explains itself when the names store is degraded (rename disabled).
+function ConversationHeader({ item, names, onRename, t }) {
+  const namesAvailable = Boolean(names && names.available !== false)
+  const namesReason = names && typeof names.reason === 'string' ? names.reason : ''
+  return jsxs('div', {
+    className: 'flex flex-wrap items-center justify-between gap-2',
+    'data-a2a-thread-header': 'true',
+    children: [
+      jsxs('div', {
+        className: 'flex min-w-0 flex-wrap items-center gap-2',
+        children: [
+          jsx('span', { className: 'min-w-0 truncate text-sm font-medium', children: conversationTitle(item, t) }),
+          titleIsCustom(item) ? jsx(Badge, { variant: 'outline', children: t('customTitleBadge') }) : null,
+          jsx('span', {
+            className: 'inline-flex items-center gap-1 font-mono text-xs',
+            style: FAINT,
+            children: [
+              jsx('span', { className: 'break-all', children: text(item.context_id) }),
+              jsx(CopyButton, {
+                text: text(item.context_id),
+                buttonSize: 'xs',
+                showLabel: false,
+                preventDefault: true,
+                stopPropagation: true
+              })
+            ]
+          })
+        ]
+      }),
+      jsxs('div', {
+        className: 'flex items-center gap-2',
+        children: [
+          !namesAvailable
+            ? jsx('span', { className: 'text-xs', style: MUTED, children: t('namesUnavailable', namesReason) })
+            : null,
+          jsx(Button, {
+            variant: 'secondary',
+            size: 'sm',
+            onClick: onRename,
+            disabled: !namesAvailable,
+            children: t('rename')
+          })
+        ]
+      })
+    ]
   })
 }
 
@@ -1057,6 +1301,7 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
   // belongs to that conversation.
   const runningId = running && view.context_id ? text(view.context_id) : ''
   const [draft, setDraft] = useState('')
+  const [renameOpen, setRenameOpen] = useState(false)
   const sendMutation = useMutation({
     mutationFn: payload => api.call(payload.peer, payload.message, payload.context_id),
     onSuccess: started => {
@@ -1165,6 +1410,12 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
     setDraft('')
   }
 
+  // A successful rename/restore has changed the backend's names file: the list (and
+  // through its refetch the row's title, badge and header) must be pulled again.
+  const refetchListAfterRename = () => {
+    queryClient.invalidateQueries({ queryKey: [PLUGIN_ID, 'conversations'] })
+  }
+
   return jsxs('div', {
     className: 'flex flex-col gap-3',
     'data-a2a-conversations': 'tab',
@@ -1201,6 +1452,28 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
           jsxs('div', {
             className: 'flex min-h-0 flex-col gap-2',
             children: [
+              activeId
+                ? jsxs(Fragment, {
+                  children: [
+                    jsx(ConversationHeader, {
+                      item: meta,
+                      names: listQuery.data?.names,
+                      onRename: () => setRenameOpen(true),
+                      t
+                    }),
+                    jsx(RenameDialog, {
+                      open: renameOpen,
+                      onOpenChange: setRenameOpen,
+                      api,
+                      contextId: activeId,
+                      currentTitle: meta && typeof meta.title === 'string' && meta.title ? meta.title : '',
+                      custom: titleIsCustom(meta),
+                      onSaved: refetchListAfterRename,
+                      t
+                    })
+                  ]
+                })
+                : null,
               !activeId && !exchangeId ? jsx('div', { className: 'text-xs', style: FAINT, children: t('threadEmpty') }) : null,
               activeId && !threadQuery.isLoading
                 ? messages.length
