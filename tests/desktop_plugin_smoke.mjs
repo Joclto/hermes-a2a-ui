@@ -1655,6 +1655,18 @@ assert.ok(r34Title, 'R34: the legacy row must render')
 assert.equal(r34Title.props.children, 'ctx-legacy-row',
   'R34: a row without the title field keeps the context id as its label')
 
+// R35 — the conversation list's scroll content carries inline-size containment: Radix's
+// viewport wrapper is display:table with min-width:100%, so without it the wrapper grows
+// to the longest title's min-content width (truncate keeps the title on one line) and
+// the viewport clips every row's right end (origin badge, message count, short id).
+const r35Tree = renderPage()
+const r35Scroll = find(r35Tree, node => node.type === sdkValues.ScrollArea &&
+  typeof node.props?.children?.props?.className === 'string' &&
+  node.props.children.props.className === 'space-y-1 p-1')
+assert.ok(r35Scroll, 'R35: the conversation list ScrollArea must render')
+assert.equal(r35Scroll.props.children.props.style?.contain, 'inline-size',
+  'R35: the scroll content must carry inline-size containment')
+
 // Restore the shared fixture state for any later block.
 FIXTURES.conversations = conversationsWith([twoConversations.conversations[0]])
 FIXTURES.threads = null
@@ -1719,6 +1731,7 @@ process.stdout.write(JSON.stringify({
     namesUnavailableDisablesRename: true,
     renameFailureKeepsDialogOpen: true,
     headerSurvivesUnlistedSelection: true,
-    legacyBackendKeepsIdLabels: true
+    legacyBackendKeepsIdLabels: true,
+    listScrollContentContainment: true
   }
 }))

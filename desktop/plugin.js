@@ -992,8 +992,15 @@ function ConversationList({ items, activeId, runningId, onSelect, t }) {
   return jsx(ScrollArea, {
     className: 'min-h-0',
     children: jsx('div', {
+      // Inline-size containment keeps this box's min-content width out of the width
+      // calculation of Radix ScrollArea's display:table viewport wrapper. The row
+      // titles are `truncate` (single line), and min-w-0 on a flex item does not
+      // change its contribution to an ancestor's min-content width, so the longest
+      // title would otherwise stretch the wrapper past the viewport and clip every
+      // row's right end (origin badge, message count, short id).
       // Inner padding keeps an outset running-arc ring clear of the scroll clipping.
       className: 'space-y-1 p-1',
+      style: { contain: 'inline-size' },
       children: items.map(item => {
         const selected = item.context_id === activeId
         // The arc follows the backend's active_exchange_id (truth that survives a page
