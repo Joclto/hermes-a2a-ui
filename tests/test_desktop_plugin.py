@@ -195,7 +195,7 @@ def test_desktop_plugin_version_matches_the_package():
     package_init = (ROOT / "dashboard" / "hermes_a2a_ui" / "__init__.py").read_text(encoding="utf-8")
 
     assert re.search(r"^version:\s*0\.2\.0\s*$", plugin_yaml, re.MULTILINE)
-    assert 'requires_hermes: ">=0.21.6"' in plugin_yaml
+    assert 'requires_hermes: ">=0.23.2"' in plugin_yaml
     assert manifest["version"] == "0.2.0"
     assert 'PLUGIN_VERSION = "0.2.0"' in package_init
     assert "const VERSION = '0.2.0'" in source

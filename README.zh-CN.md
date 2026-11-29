@@ -177,7 +177,8 @@ node --experimental-vm-modules tests\desktop_plugin_smoke.mjs desktop\plugin.js
   其余时间不在后台做任何事。
 - **不注册工具、钩子、中间件。** 插件不注册任何智能体工具、事件钩子或中间件；只贡献
   面板 API 路由与桌面页。
-- **依赖内置 A2A 平台插件。** 对端功能复用 Hermes 自带的 A2A 平台插件；缺失时控制台
+- **依赖内置 A2A 平台插件。** 需要 Hermes 0.23.2 或更新版本（`requires_hermes: ">=0.23.2"`）。
+  对端功能复用 Hermes 自带的 A2A 平台插件；缺失时控制台
   显式降级为 `{"available": false}`，不做任何猜测。
 - **只用公开接口。** 插件触及的每个 Hermes 核心接口都在官方公开插件 API 清单上
   （目录规则 9），由 `hermes plugins validate` 校验（`warnings` 必须为空数组）。

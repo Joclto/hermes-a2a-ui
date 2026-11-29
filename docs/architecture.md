@@ -39,7 +39,7 @@ task-store decision above exists because no public surface reaches the running a
 
 ```
 hermes-a2a-ui/
-  plugin.yaml               manifest (no tools/hooks/commands declared; requires_hermes >= 0.21.6)
+  plugin.yaml               manifest (no tools/hooks/commands declared; requires_hermes >= 0.23.2)
   __init__.py               no-op register(ctx)
   pyproject.toml            metadata only; zero runtime deps (fastapi comes from Hermes); dev extra: pytest; no [build-system] — the plugin is loaded in place (a build backend would make `hermes plugins enable` build it and fail on the flat layout)
   desktop/
@@ -609,4 +609,13 @@ catalog rule 9 (public surfaces only) is satisfied by construction:
 - `tests/test_public_surface.py` keeps the constraint green between releases: it scans
   the shipped `dashboard/` tree for the forbidden names and for private attribute
   access on foreign module objects.
+- `requires_hermes: ">=0.23.2"` is the lowest floor that is true for every release it
+  admits, and it rests on signatures and fields, not on names alone. The plugin
+  passes the `input_id` keyword of `protocol.persist_message` (the panel marker,
+  above) and reads `A2ASecurityContext.unusable_peer_tokens` for the status view.
+  The keyword is absent on v0.21.6, v0.21.7, v0.22.0 and v0.22.2 (sending from the
+  panel raises `TypeError` there); the field exists only from v0.23.2 (the status
+  read raises `AttributeError` on v0.22.3 to v0.23.1). From v0.23.2 to v0.23.5,
+  every stable release ships each name the plugin uses with the same parameter list
+  (read at each release tag; the Desktop SDK exports at v0.23.2 and v0.23.5).
 

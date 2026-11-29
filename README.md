@@ -55,7 +55,8 @@ Install the plugin package, then enable it:
    The Python backend is imported only when the plugin is in `plugins.enabled`
    (and not in `plugins.disabled`).
 
-The plugin requires the built-in A2A platform plugin (bundled with Hermes) for peer
+The plugin requires Hermes 0.23.2 or newer (`requires_hermes: ">=0.23.2"`) and the
+built-in A2A platform plugin (bundled with Hermes) for peer
 features; without it, affected endpoints degrade to `{"available": false}` instead of
 erroring. There are **no Python dependencies to install** — the backend uses FastAPI
 (provided by Hermes) and the standard library. It touches Hermes core only through

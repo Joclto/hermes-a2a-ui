@@ -2,7 +2,7 @@ manifest_version: 1
 name: hermes-a2a-ui
 label: A2A Console
 version: 0.2.0
-requires_hermes: ">=0.21.6"
+requires_hermes: ">=0.23.2"
 description: >
   A console for the built-in A2A (Agent-to-Agent) platform: inspect configured
   peers and their Agent Cards, call peers from a dashboard panel with the same
