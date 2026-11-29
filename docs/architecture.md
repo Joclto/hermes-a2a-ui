@@ -431,6 +431,24 @@ clipped by the scroll area. The Conversations tab's `TabsTrigger` reuses the sam
 classes for its own arc (see "Conversations tab arc" above) with the same dependency on
 the application's globals.
 
+**List scroll width (inline-size containment).** The conversation list renders its rows
+inside the SDK's `ScrollArea`, whose Radix viewport wraps the content in a
+`display: table` element with `min-width: 100%` — its width is the larger of the
+viewport width and the content's min-content width. Row titles are `truncate` (single
+line), and `min-w-0` on a flex item does not change its contribution to an ancestor's
+min-content width, so the longest title would stretch the wrapper past the viewport and
+clip every row's right end (origin badge, message count, short id). The scroll content
+therefore carries `style={{ contain: 'inline-size' }}`, which takes its own min-content
+width out of the wrapper's calculation; rows then lay out at the column width and
+truncate their titles as intended.
+
+**Compiled utility classes only.** The desktop plugin shares the application's compiled
+stylesheet, which contains Tailwind utilities for exactly the classes the app's own
+source uses. A class the plugin invents (or an arbitrary value like `min-w-[10rem]`)
+has no rule in that stylesheet and is silently inert, so every class in `desktop/plugin.js`
+is checked against the app's stylesheet (a strict class-scan test enforces zero misses);
+dimensions the app does not express as a utility go inline as `style` values instead.
+
 **Data flow.** All data goes through `ctx.rest('<relative path>')` against the plugin's
 own namespace — the page never addresses a peer directly, never spells the
 `/api/plugins/` mount, and contains no absolute URLs. Peer-supplied text (cards, replies,
@@ -574,7 +592,8 @@ app — the same shape as the dashboard mount. Isolation:
   title bar's presence rule, the rename dialog's PUT/DELETE wire shape and refetch, the
   degraded-names state, inline failures (400/503), a conversation selected before
   the list holds its row, and a row from a gateway whose imported backend does not send
-  the title field yet (it keeps the context id as its label).
+  the title field yet (it keeps the context id as its label); R35 asserts the list's
+  scroll content carries inline-size containment (see "List scroll width" above).
   `scripts/test.ps1` runs
   pytest (which includes these) and then re-runs the Node harness directly; Node must be
   on PATH.

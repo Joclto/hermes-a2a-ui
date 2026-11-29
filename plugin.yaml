@@ -1,7 +1,7 @@
 manifest_version: 1
 name: hermes-a2a-ui
 label: A2A Console
-version: 0.2.0
+version: 0.2.1
 requires_hermes: ">=0.23.2"
 description: >
   A console for the built-in A2A (Agent-to-Agent) platform: inspect configured
