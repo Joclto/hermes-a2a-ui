@@ -445,9 +445,11 @@ truncate their titles as intended.
 **Compiled utility classes only.** The desktop plugin shares the application's compiled
 stylesheet, which contains Tailwind utilities for exactly the classes the app's own
 source uses. A class the plugin invents (or an arbitrary value like `min-w-[10rem]`)
-has no rule in that stylesheet and is silently inert, so every class in `desktop/plugin.js`
-is checked against the app's stylesheet (a strict class-scan test enforces zero misses);
-dimensions the app does not express as a utility go inline as `style` values instead.
+has no rule in that stylesheet and is silently inert. The stylesheet is not part of this
+repository, so this is a release-time check rather than a test here: before a release,
+every class in `desktop/plugin.js` is scanned against the packaged app's compiled CSS and
+must have a rule (0.2.1 replaced the three that had none). Dimensions the app does not
+express as a utility go inline as `style` values instead.
 
 **Data flow.** All data goes through `ctx.rest('<relative path>')` against the plugin's
 own namespace — the page never addresses a peer directly, never spells the
