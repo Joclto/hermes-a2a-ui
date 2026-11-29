@@ -56,6 +56,7 @@ hermes-a2a-ui/
       peers.py              peer listing/probing, card fetching, summaries, v1.0 findings
       exchange.py           /call engine: blocking send + SSE streaming, cancel
       localstate.py         /status (runtime-status connection truth), local card, conversations, audit tail
+      names.py              custom conversation names: one JSON file under HERMES_HOME (atomic write, 2000-entry cap, explicit degradation)
       routes.py             the APIRouter
   tests/                    pytest suite + stdlib fake peer + desktop smoke harness
   scripts/test.ps1          the test commands, parameterized by env vars
@@ -126,8 +127,10 @@ A missing built-in plugin gets **200** with `available: false` — never a 500.
 | `POST /rpc` | body `{peer\|url, method, params, timeout?}`: raw JSON-RPC console. Configured peers get their auth header injected; `url` targets get none and never follow redirects (3xx → structured `ok: false` + `redirect: {status, location_host}`, also recorded in the traffic ring). Only whitelisted A2A JSON-RPC methods are allowed (SendMessage/message/send, GetTask, ListTasks, CancelTask, push-config CRUD); streaming methods are refused with a pointer to `/call`. Request+response land in the traffic ring (masked). Peer HTTP statuses are returned as structured `ok: false` + `http_status` payloads — never as 401/429 responses (the dashboard auth layer owns those codes on this mount) |
 | `GET /traffic?limit=` | Panel-initiated traffic ring (default cap 200, `HERMES_A2A_UI_TRAFFIC_LIMIT`): `ts`, `target`, `method`, `http_status`, `latency_ms`, `request`, `response`, `findings` |
 | `DELETE /traffic` | Clears the ring |
-| `GET /conversations` | Persisted conversations: `context_id`, `message_count`, `first_ts`/`last_ts`, `direction` (from the audit record matching the first message's task id; null when unknown), `peer` (same inference; null when unknown), `origin` (`"panel"` when the first user entry carries the console marker, else null), `active_exchange_id` (the newest non-terminal console exchange on this conversation's context, `""` when none — the field a remounting panel reads to re-adopt an in-flight call; it is an id only, never message content) |
+| `GET /conversations` | Persisted conversations: `context_id`, `message_count`, `first_ts`/`last_ts`, `direction` (from the audit record matching the first message's task id; null when unknown), `peer` (same inference; null when unknown), `origin` (`"panel"` when the first user entry carries the console marker, else null), `active_exchange_id` (the newest non-terminal console exchange on this conversation's context, `""` when none — the field a remounting panel reads to re-adopt an in-flight call; it is an id only, never message content), `title` (the row's display title: the operator's custom name when one is stored, else the automatic title — the earliest message's text with whitespace runs collapsed, cut to 60 code points with a trailing `…`; null when nothing title-worthy remains), `title_source` (`"custom"`, `"first_message"` or null); top-level `names` is `{"available": true}`, or `{"available": false, "reason": ...}` when the names file cannot be read or does not match its format — the list itself still answers |
 | `GET /conversations/{context_id}?limit=` | One conversation, chronological, default last 200 |
+| `PUT /conversations/{context_id}/name` | body `{name}`: stores an operator-chosen display name for the conversation, which need not exist yet. `context_id` must match `^[A-Za-z0-9_.:-]{1,128}$` (400 otherwise); the name is trimmed and must be 1–80 code points without control characters (400; 422 when the field is missing); it is credential-masked before it is stored and the response's `name` is the stored value. 503 `{ok: false, available: false, reason}` when the names file cannot be read or written |
+| `DELETE /conversations/{context_id}/name` | Drops the custom name (`cleared: false` when none was stored); 503 as above |
 | `GET /tasks?peer=` | Without `peer`: a fixed structured degradation `{"available": false, "reason": ...}` — the live inbound task store was removed (catalog rule 9: listing needs the running adapter object, and the public plugin surface has no path to it; over the A2A protocol tasks are isolated per caller identity, so a shared token would see only its own tasks — not an equivalent view, and never fabricated). With `peer`: the peer's `ListTasks` when its card advertises a JSONRPC interface |
 | `GET /tasks/{task_id}` | Same fixed degradation (the route stays so old clients get the structured answer instead of a 404) |
 | `POST /tasks/{task_id}/cancel` | Same fixed degradation, with `canceled: false` |
@@ -199,6 +202,10 @@ built-in function signature:
 - Text typed into the panel is additionally masked against known secret values *after*
   `security.redact_outbound`, before it reaches the peer, the audit file, or the
   conversation log.
+- Conversation titles follow the same rule (`names.py`): a custom name is masked with
+  `safety.mask_text` before it is stored — the rename box accepts pasted text — and
+  every title, custom or automatic, is masked before it is served (the earliest message
+  of an inbound-started conversation may echo a credential).
 - **Everything flowing to disk, audit, or logs is the masked shape** — identical to what
   `view()` returns over the API. This includes the peer's reply text (persisted through
   `protocol.persist_message` only after `safety.mask_text`), artifacts, streaming
@@ -247,15 +254,37 @@ the same as the built-in tools.
 
 ## Bounded memory
 
+- Names store: at most 2000 custom conversation names; beyond the cap the oldest by
+  `set_at` is dropped.
 - Traffic ring: 200 records by default (`HERMES_A2A_UI_TRAFFIC_LIMIT`), oldest evicted.
 - Exchange registry: terminal exchanges capped at 200 (`HERMES_A2A_UI_EXCHANGE_LIMIT`);
   in-flight exchanges are never evicted. Streaming progress per exchange: 100 events.
 - Probe budget: 15 s total across all peers, serial execution.
 
+## Conversation names
+
+A row's title has two sources, in this order: a custom name the operator set from the
+page, else the automatic title — the text of the conversation's earliest message (by
+`ts`, whatever its role) with whitespace runs collapsed, cut to 60 code points with a
+trailing `…`, or null when nothing title-worthy remains. The peer's own session title is
+not available over A2A (a reply carries only the task id, the context id, the state and
+the reply text), so titles are derived locally.
+
+Custom names live only in `<HERMES_HOME>/a2a_ui_conversation_names.json`
+(`{"version": 1, "names": {"<context_id>": {"name": ..., "set_at": ...}}}`) and are
+read and written by `names.py` alone — never by the platform's conversation log or
+audit trail, never on the wire, never in a log line. The file is read on every list
+request (not cached in memory), rewritten atomically through the public
+`utils.atomic_json_write`, and guarded by one process-wide lock. A missing file is an
+empty store. A file that cannot be read or does not match the format is reported as-is:
+the list answers with automatic titles and `names: {available: false, reason}`, the
+rename endpoints answer 503, and the broken file is never overwritten, moved or
+recreated.
+
 ## Untrusted content
 
-Card bodies, peer replies, artifacts, peer JSON-RPC errors, and audit rows are placed
-verbatim into JSON fields — never rendered, HTML-spliced, or reinterpreted. The one
+Card bodies, peer replies, artifacts, peer JSON-RPC errors, audit rows, and conversation
+titles (which may carry peer text) are placed verbatim into JSON fields — never rendered, HTML-spliced, or reinterpreted. The one
 transformation applied to peer-derived strings is the secret mask described above
 (plus a 2000-char clamp on streaming progress text).
 
@@ -319,7 +348,7 @@ remediation steps with a Retry button.
 | Tab | Contents |
 |---|---|
 | Overview | one card per configured peer (status dot, latency, protocol version, card name, token state, capability tags, findings) + re-probe; selecting a peer drives the other tabs; local inbound detail (adapter state + its source, metrics, console counters); empty state explains `a2a_agents` |
-| Conversations | persisted conversation list (context id, peer, message count, last time, origin badge panel/agent/inbound; the selected row paints the native active band, a row with an unfinished exchange wears the running arc — see below) beside the thread and composer; the role-labeled thread renders whenever a conversation is selected — also while an exchange runs and after it ends; Enter sends (IME-safe via `isSubmitEnter`), Shift+Enter breaks; a running exchange shows live progress with cancel — visible only while the exchange's own conversation is selected (see below); `input-required` prompts to continue; starting a new conversation clears the selection and suppresses auto-adoption for the rest of the mount; continuing an inbound-originated conversation shows a warning first |
+| Conversations | persisted conversation list (each row leads with its title — the custom name when one is stored, else the automatic title from the earliest message, else a placeholder — then peer, message count, last time and the short context id, with an origin badge panel/agent/inbound plus a `custom` badge on named rows; the selected row paints the native active band, a row with an unfinished exchange wears the running arc — see below) beside the thread and composer; a title bar above the thread (only while a conversation is selected) repeats the title, shows the full context id with a copy button and offers Rename — a dialog whose Save sends `PUT /conversations/{id}/name` and whose "Restore auto title" sends `DELETE …/name`, keeping the dialog open with the backend's reason on failure and disabled only when the backend reports the names store unavailable; the role-labeled thread renders whenever a conversation is selected — also while an exchange runs and after it ends; Enter sends (IME-safe via `isSubmitEnter`), Shift+Enter breaks; a running exchange shows live progress with cancel — visible only while the exchange's own conversation is selected (see below); `input-required` prompts to continue; starting a new conversation clears the selection and suppresses auto-adoption for the rest of the mount; continuing an inbound-originated conversation shows a warning first |
 | Tasks | the selected peer's own task list (`ListTasks`) when its card advertises a JSONRPC interface; the local inbound area is a fixed explanation of why it is unavailable (the public plugin surface has no access path to the running adapter's store) — no local task table and no cancel button |
 | Agent card | the selected peer's card summary (name, description, address, protocol version and interfaces, capabilities, auth requirement, skills), the v1.0 findings list, copyable raw JSON, and a discover-by-URL dialog (fetch + findings, nothing saved) |
 | Debug | the raw-request form (configured peer or manual URL target, method dropdown limited to the backend whitelist, params JSON) and the request log it feeds: one record per request sent from that form (time, target, method, HTTP status, latency) with expandable, copyable request/response JSON, and a clear button; conversation calls are not logged here |
@@ -419,6 +448,10 @@ automatic link opening. React Query (`useQuery`/`useMutation`) owns fetching:
   Actions (send, cancel, raw request, clear, discover) use
   `useMutation`; failures surface through the app's notification mechanism
   (`host.notifyError`) with token-free text (the backend masks before responding).
+  Rename and restore are the one exception: their failure keeps the dialog open and
+  shows the backend's reason (`detail` / `reason`) inline, because the user is mid-edit
+  there. A conversation selected before the list holds its row renders the title bar
+  from the selected id alone (placeholder title until the list answers).
 - Peer data from the shared card query (Card tab + Tasks tab peer toggle) dedupes
   through the same query key.
 
@@ -536,7 +569,11 @@ app — the same shape as the dashboard mount. Isolation:
   single-live-chrome invariant (R17), the Conversations tab arc independent of tab
   selection (R18), list reconciliation seeding and clearing the set (R19), the 10 s
   safety poll draining the set and stopping (R20), the locale switch while running
-  (R21), and the quiet first-sync retry against a not-yet-ready gateway (R22).
+  (R21), and the quiet first-sync retry against a not-yet-ready gateway (R22). The
+  title scenarios (R25–R33) cover list-row titles, short ids and the custom badge, the
+  title bar's presence rule, the rename dialog's PUT/DELETE wire shape and refetch, the
+  degraded-names state, inline failures (400/503), and a conversation selected before
+  the list holds its row.
   `scripts/test.ps1` runs
   pytest (which includes these) and then re-runs the Node harness directly; Node must be
   on PATH.

@@ -78,13 +78,16 @@ metrics) with a guidance banner when the backend is not mounted, then six tabs:
    card name, token state, capability tags) with a re-probe button; selecting a peer
    drives the other tabs. Includes the local inbound detail (adapter state source,
    metrics).
-2. **Conversations** — the persisted conversation list next to the message thread and
-   composer (Enter sends, Shift+Enter breaks), with **role-labeled threads** (agent /
+2. **Conversations** — the persisted conversation list, each row titled with the start
+   of its first message or a name you give it, next to the message thread and composer
+   (Enter sends, Shift+Enter breaks), with **role-labeled threads** (agent /
    user turns), a live **running arc** on the conversation row, the Conversations tab
    itself, and the sidebar row while any exchange is in flight, cancel, explicit
    input-required prompts, and a clear warning before continuing an inbound-started
    conversation. Switching away and back re-adopts a running exchange automatically —
-   the progress panel reappears on the exchange's own conversation.
+   the progress panel reappears on the exchange's own conversation. The title bar above
+   the thread shows the full context id (copyable) and renames the conversation; a
+   custom name can be restored to the automatic title at any time.
 3. **Tasks** — the selected peer's own task list when its card advertises a JSONRPC
    interface. The local inbound area explains why it is not available (the public plugin
    surface has no access path to the running adapter's store); there is no cancel button
@@ -121,6 +124,12 @@ metrics) with a guidance banner when the backend is not mounted, then six tabs:
   link opening).
 - **Dashboard auth.** Plugin API routes sit behind the dashboard's normal auth gate;
   do not expose the dashboard on a public interface.
+- **Custom names stay local.** Conversation names you set are kept in one file under
+  your Hermes home (`a2a_ui_conversation_names.json`, at most 2000 entries) and nowhere
+  else: never sent to a peer, never written to the platform's conversation log or audit
+  trail, never logged. A name is credential-masked before it is stored, and so is every
+  title before it is served. If that file is unreadable or malformed, the list keeps
+  working with automatic titles, renaming answers 503, and the broken file is left alone.
 - **Bounded memory.** Traffic ring (200 entries) and terminal-exchange registry (200)
   are capped; probe sweeps are serial with a 15 s total budget.
 - **Untrusted content.** Peer cards, replies, and error strings are placed verbatim into
@@ -146,7 +155,8 @@ Full interface table: [docs/architecture.md](docs/architecture.md). Summary:
 | `POST /exchanges/{id}/cancel` | Cancel (peer `CancelTask` when known; local cancel always wins) |
 | `POST /rpc` | `{peer\|url, method, params}` raw JSON-RPC console (whitelisted methods) |
 | `GET /traffic?limit=` / `DELETE /traffic` | Masked traffic ring / clear it |
-| `GET /conversations`, `GET /conversations/{context_id}?limit=` | Persisted conversations |
+| `GET /conversations`, `GET /conversations/{context_id}?limit=` | Persisted conversations; each list row carries a `title` (your custom name, else the start of the first message) and `title_source` |
+| `PUT /conversations/{context_id}/name`, `DELETE /conversations/{context_id}/name` | Set or clear a custom conversation name (kept on this machine only) |
 | `GET /tasks?peer=` | The peer's `ListTasks` via its card's JSONRPC interface; without `peer` a structured `{"available": false, "reason": ...}` (the local inbound store is not exposed) |
 | `GET /tasks/{task_id}`, `POST /tasks/{task_id}/cancel` | Same structured degradation for the removed local inbound endpoints |
 | `GET /audit?limit=&direction=&peer=` | Audit log tail with filters |
@@ -204,8 +214,10 @@ What you should know before installing (catalog rule 13):
   configuration (booleans/counts only leave the backend), the `a2a_conversations/` logs
   and the `a2a_audit.jsonl` audit file under your Hermes home, and the gateway's
   `gateway_state.json` runtime status record (connection truth for `GET /status`). It
-  writes what the built-in functions write (conversation entries, audit rows, metrics)
-  plus the panel markers documented in `docs/architecture.md`.
+  writes what the built-in functions write (conversation entries, audit rows, metrics),
+  the panel markers documented in `docs/architecture.md`, and its own small state: the
+  custom conversation names file (`a2a_ui_conversation_names.json`) and in-memory
+  exchange/traffic records.
 - **Background work.** Each panel-initiated call runs on a short-lived worker thread
   inside this plugin's process until the peer answers or the configured timeout fires;
   there are no long-running background processes, no shell commands, and no
