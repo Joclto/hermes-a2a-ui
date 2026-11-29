@@ -65,6 +65,8 @@ def test_no_token_literal_in_any_response(console, peer_config, inbound_tokens):
             ("GET", "/traffic", None),
             ("GET", "/conversations", None),
             ("GET", f"/conversations/{context_id}?limit=200", None),
+            ("PUT", f"/conversations/{context_id}/name", {"name": f"renamed with {TOKEN_ALPHA} inside"}),
+            ("DELETE", f"/conversations/{context_id}/name", None),
             ("GET", "/tasks", None),
             ("GET", "/tasks?peer=alpha", None),
             ("GET", "/audit?limit=1000", None),
@@ -75,9 +77,17 @@ def test_no_token_literal_in_any_response(console, peer_config, inbound_tokens):
         for method, path, body in paths:
             if method == "GET":
                 collect(client.get(path))
+            elif method == "PUT":
+                collect(client.put(path, json=body))
+            elif method == "DELETE":
+                collect(client.delete(path))
             else:
                 collect(client.post(path, json=body))
         collect(client.delete("/traffic"))
+
+        # The rename path masked the credential before storing: the names sidecar file
+        # under HERMES_HOME is covered by the whole-home scan below (the file exists now).
+        assert client.get("/conversations").json()["conversations"][0]["title_source"] == "first_message"
 
         # WebSocket frames: hello + a live traffic event.
         with client.websocket_connect("/events") as ws:
