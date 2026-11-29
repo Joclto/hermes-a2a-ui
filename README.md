@@ -21,7 +21,7 @@ the gateway), the **desktop page** (`desktop/plugin.js`, a native Hermes Desktop
   Replies are redacted, audited, and persisted exactly like agent-initiated calls, and
   panel-initiated records are marked so the agent's `a2a_history` still sees them.
 - **Raw RPC console** — send whitelisted A2A JSON-RPC methods to a configured peer
-  (credentials injected) or any allowed URL (no credentials), with a masked traffic log.
+  (credentials injected) or any allowed URL (no credentials), with a masked request log.
 - **Peer tasks** — list the selected peer's own tasks via its card's JSONRPC interface.
   The *local inbound* task store is deliberately not exposed: the public plugin surface
   has no access path to the running adapter, so those endpoints answer a structured
@@ -92,8 +92,9 @@ metrics) with a guidance banner when the backend is not mounted, then six tabs:
 4. **Agent card** — a human-readable summary of the selected peer's card, its v1.0
    conformance findings, copyable raw JSON, and a discover-by-URL dialog (fetch only,
    nothing saved).
-5. **Traffic** — every panel-initiated request with its request/response JSON, a clear
-   button, and a raw JSON-RPC form limited to the backend's method whitelist.
+5. **Debug** — a raw JSON-RPC form limited to the backend's method whitelist (a configured
+   peer or an ad-hoc URL), and the request log it feeds: every request sent from that form
+   with its request/response JSON and a clear button. Conversation calls are not logged here.
 6. **Audit** — the audit log tail with direction/peer filters and refresh.
 
 ## Security notes
