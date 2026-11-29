@@ -20,7 +20,8 @@ import logging
 import time
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from . import PLUGIN_ID, PLUGIN_VERSION, PluginUnavailable
@@ -330,7 +331,7 @@ class ConversationNameBody(BaseModel):
 
 
 @router.put("/conversations/{context_id}/name")
-def set_conversation_name(context_id: str, body: ConversationNameBody) -> dict:
+def set_conversation_name(context_id: str, body: ConversationNameBody) -> Response:
     from . import names
 
     if not names.context_id_is_valid(context_id):
@@ -341,12 +342,12 @@ def set_conversation_name(context_id: str, body: ConversationNameBody) -> dict:
     except names.NameValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except names.NameStoreUnavailable as exc:
-        return {"ok": False, "available": False, "reason": exc.reason}
+        return JSONResponse(status_code=503, content={"ok": False, "available": False, "reason": exc.reason})
     return {"ok": True, "context_id": context_id, "name": stored, "title_source": "custom"}
 
 
 @router.delete("/conversations/{context_id}/name")
-def clear_conversation_name(context_id: str) -> dict:
+def clear_conversation_name(context_id: str) -> Response:
     from . import names
 
     if not names.context_id_is_valid(context_id):
@@ -355,7 +356,7 @@ def clear_conversation_name(context_id: str) -> dict:
     try:
         cleared = names.clear_name(context_id)
     except names.NameStoreUnavailable as exc:
-        return {"ok": False, "available": False, "reason": exc.reason}
+        return JSONResponse(status_code=503, content={"ok": False, "available": False, "reason": exc.reason})
     return {"ok": True, "context_id": context_id, "cleared": cleared}
 
 
