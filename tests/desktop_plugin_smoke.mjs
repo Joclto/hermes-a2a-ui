@@ -1622,6 +1622,24 @@ restResponder = null
 // Close the dialog cleanly so later blocks start from a fresh mount state.
 buttonsWith(renameDialog(renderPage()), 'Cancel')[0].props.onClick()
 
+// R33 — a conversation started this mount is selected before the list refetch
+// brings its row back (the first message of a new conversation): the header
+// must still render the selected id with the placeholder title instead of
+// throwing on the missing row, and Rename stays available.
+stateValues.set(1, 'conversations')
+stateValues.set(2, 'ctx-started-this-mount')
+const r33Bar = threadHeader(renderPage())
+assert.ok(r33Bar, 'R33: the header must render for a selected conversation the list does not hold yet')
+assert.ok(textContent(r33Bar).includes('ctx-started-this-mount'),
+  'R33: the header shows the selected context id')
+assert.ok(textContent(r33Bar).includes('Untitled conversation'),
+  'R33: the placeholder stands in for the title the list has not delivered yet')
+const r33Rename = buttonsWith(renderPage(), 'Rename')[0]
+assert.ok(r33Rename && r33Rename.props.disabled !== true,
+  'R33: Rename stays available while the list is merely stale')
+assert.ok(!textContent(r33Bar).includes('temporarily unavailable'),
+  'R33: a list that is merely stale must not claim the names store is unavailable')
+
 // Restore the shared fixture state for any later block.
 FIXTURES.conversations = conversationsWith([twoConversations.conversations[0]])
 FIXTURES.threads = null
@@ -1684,6 +1702,7 @@ process.stdout.write(JSON.stringify({
     renameDialogWireShapeAndRefetch: true,
     restoreAutoTitleSendsDelete: true,
     namesUnavailableDisablesRename: true,
-    renameFailureKeepsDialogOpen: true
+    renameFailureKeepsDialogOpen: true,
+    headerSurvivesUnlistedSelection: true
   }
 }))

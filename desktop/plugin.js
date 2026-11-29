@@ -1160,7 +1160,9 @@ function RenameDialog({ open, onOpenChange, api, contextId, currentTitle, custom
 // copy affordance, and the Rename entry. Only rendered while a conversation is
 // selected; explains itself when the names store is degraded (rename disabled).
 function ConversationHeader({ item, names, onRename, t }) {
-  const namesAvailable = Boolean(names && names.available !== false)
+  // Only an explicit `available: false` from the backend disables renaming: an
+  // undefined `names` just means the list has not answered yet.
+  const namesAvailable = !(names && names.available === false)
   const namesReason = names && typeof names.reason === 'string' ? names.reason : ''
   return jsxs('div', {
     className: 'flex flex-wrap items-center justify-between gap-2',
@@ -1456,7 +1458,9 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
                 ? jsxs(Fragment, {
                   children: [
                     jsx(ConversationHeader, {
-                      item: meta,
+                      // A conversation started this mount is selected before the list
+                      // refetch brings its row back: stand the id in for the missing row.
+                      item: meta || { context_id: activeId },
                       names: listQuery.data?.names,
                       onRename: () => setRenameOpen(true),
                       t
