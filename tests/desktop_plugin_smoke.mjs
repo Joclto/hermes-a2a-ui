@@ -1436,9 +1436,6 @@ for (const [id, suffix] of [['ctx-abc', 'ctx-abc'], ['ctx-custom', 'ctx-custom']
   assert.equal(cell.props.children, `…${suffix.slice(-8)}`, `R25: the short form is …last8 (${id})`)
   assert.equal(cell.props.title, suffix, 'R25: the full id must ride the title attribute')
 }
-assert.ok(!r25ShortId(r25RowFor('ctx-abc')).props.children.includes('ctx-abc') ||
-  r25ShortId(r25RowFor('ctx-abc')).props.children === '…ctx-abc',
-  'R25: the short cell carries only the short form as its text')
 
 // R26 — the thread header bar appears only while a conversation is selected,
 // shows the row's title (placeholder when null), the FULL context id, andRename
