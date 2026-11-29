@@ -10,6 +10,12 @@ This repository ships the **backend API** (mounted at `/api/plugins/hermes-a2a-u
 the gateway), the **desktop page** (`desktop/plugin.js`, a native Hermes Desktop page at
 `/a2a`), their test suites, and the architecture documentation.
 
+## Screenshot
+
+The Desktop page's Conversations tab, rendered with placeholder data (light theme):
+
+![A2A Console: the Conversations tab](docs/screenshot-conversations.png)
+
 ## Features
 
 - **Peers** — list configured peers (`a2a_agents`), probe their Agent Cards (bounded

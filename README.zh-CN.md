@@ -7,6 +7,12 @@
 本仓库交付：**后端 API**（挂在网关进程内的 `/api/plugins/hermes-a2a-ui/`）、**桌面页**
 （`desktop/plugin.js`，Hermes 桌面应用的 `/a2a` 原生页面）、两套测试，以及架构文档。
 
+## 截图
+
+桌面页的「对话」标签，占位数据，浅色主题：
+
+![A2A 控制台：「对话」标签](docs/screenshot-conversations.png)
+
 ## 功能
 
 - **对端** — 列出配置的对端（`a2a_agents`），按有界预算串行探测名片，并用轻量的 A2A v1.0
