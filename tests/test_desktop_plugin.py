@@ -160,6 +160,7 @@ def test_desktop_plugin_registers_native_surfaces_and_renders_all_states():
         "namesUnavailableDisablesRename": True,
         "renameFailureKeepsDialogOpen": True,
         "headerSurvivesUnlistedSelection": True,
+        "legacyBackendKeepsIdLabels": True,
     }
 
 

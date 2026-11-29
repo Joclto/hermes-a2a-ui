@@ -1640,6 +1640,21 @@ assert.ok(r33Rename && r33Rename.props.disabled !== true,
 assert.ok(!textContent(r33Bar).includes('temporarily unavailable'),
   'R33: a list that is merely stale must not claim the names store is unavailable')
 
+// R34 — mixed versions: the Desktop copy is newer than the gateway's imported
+// backend, whose rows carry no `title` field yet. Such a row keeps the context id
+// as its label (the pre-title behaviour) instead of wearing the placeholder.
+FIXTURES.conversations = conversationsWith([
+  { context_id: 'ctx-legacy-row', message_count: 1, first_ts: 1_700_000_000, last_ts: 1_700_000_050, direction: 'outbound', peer: 'peer-alpha-label', origin: 'panel' }
+])
+stateValues.clear()
+stateValues.set(1, 'conversations')
+const r34Row = conversationRows(renderPage()).find(row => textContent(row).includes('ctx-legacy-row'))
+const r34Title = r34Row && find(r34Row, node => node.type === 'span' &&
+  typeof node.props?.className === 'string' && node.props.className.includes('font-medium'))
+assert.ok(r34Title, 'R34: the legacy row must render')
+assert.equal(r34Title.props.children, 'ctx-legacy-row',
+  'R34: a row without the title field keeps the context id as its label')
+
 // Restore the shared fixture state for any later block.
 FIXTURES.conversations = conversationsWith([twoConversations.conversations[0]])
 FIXTURES.threads = null
@@ -1703,6 +1718,7 @@ process.stdout.write(JSON.stringify({
     restoreAutoTitleSendsDelete: true,
     namesUnavailableDisablesRename: true,
     renameFailureKeepsDialogOpen: true,
-    headerSurvivesUnlistedSelection: true
+    headerSurvivesUnlistedSelection: true,
+    legacyBackendKeepsIdLabels: true
   }
 }))

@@ -509,7 +509,12 @@ function restErrorDetail(error, pick = []) {
 
 function conversationTitle(item, t) {
   const title = item && typeof item.title === 'string' && item.title ? item.title : ''
-  return title || t('untitledConversation')
+  if (title) return title
+  // A row without the `title` field comes from a gateway still running the previous
+  // backend (the Desktop copy is refreshed before the gateway restarts): keep the
+  // context id as the label, as before. An explicit null is the placeholder.
+  if (item && item.title === undefined && item.context_id) return text(item.context_id)
+  return t('untitledConversation')
 }
 
 function titleIsCustom(item) {
@@ -1459,8 +1464,10 @@ function ConversationsTab({ api, selectedPeer, narrow, t, notify }) {
                   children: [
                     jsx(ConversationHeader, {
                       // A conversation started this mount is selected before the list
-                      // refetch brings its row back: stand the id in for the missing row.
-                      item: meta || { context_id: activeId },
+                      // refetch brings its row back: stand the id in for the missing row,
+                      // with an explicit null title (not a missing field, which would
+                      // read as an older backend).
+                      item: meta || { context_id: activeId, title: null, title_source: null },
                       names: listQuery.data?.names,
                       onRename: () => setRenameOpen(true),
                       t

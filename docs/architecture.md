@@ -570,10 +570,11 @@ app — the same shape as the dashboard mount. Isolation:
   selection (R18), list reconciliation seeding and clearing the set (R19), the 10 s
   safety poll draining the set and stopping (R20), the locale switch while running
   (R21), and the quiet first-sync retry against a not-yet-ready gateway (R22). The
-  title scenarios (R25–R33) cover list-row titles, short ids and the custom badge, the
+  title scenarios (R25–R34) cover list-row titles, short ids and the custom badge, the
   title bar's presence rule, the rename dialog's PUT/DELETE wire shape and refetch, the
-  degraded-names state, inline failures (400/503), and a conversation selected before
-  the list holds its row.
+  degraded-names state, inline failures (400/503), a conversation selected before
+  the list holds its row, and a row from a gateway whose imported backend does not send
+  the title field yet (it keeps the context id as its label).
   `scripts/test.ps1` runs
   pytest (which includes these) and then re-runs the Node harness directly; Node must be
   on PATH.
