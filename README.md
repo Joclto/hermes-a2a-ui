@@ -77,7 +77,7 @@ Plugins), listed and enabled there.
 
 ## Desktop page
 
-Open **A2A** in the sidebar (or run "Open A2A Console" from the command palette) to get
+Open **A2A** in the sidebar (or run "Open Hermes A2A UI" from the command palette) to get
 `/a2a`: a compact local-status strip (inbound platform, port, bind scope, token,
 metrics) with a guidance banner when the backend is not mounted, then six tabs:
 

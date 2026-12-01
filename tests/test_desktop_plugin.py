@@ -69,15 +69,15 @@ def test_desktop_plugin_registers_native_surfaces_and_renders_all_states():
     assert completed.returncode == 0, completed.stderr or completed.stdout
     result = json.loads(completed.stdout)
 
-    assert result["plugin"] == {"id": "hermes-a2a-ui", "name": "A2A Console", "version": "0.2.2"}
+    assert result["plugin"] == {"id": "hermes-a2a-ui", "name": "Hermes A2A UI", "version": "0.2.2"}
     assert result["route"] == "/a2a"
     assert result["sidebar"] == {"path": "/a2a", "label": "A2A", "codicon": "comment-discussion"}
     assert result["palette"] == {
         "id": "hermes-a2a-ui.open",
-        "label": "Open A2A Console",
+        "label": "Open Hermes A2A UI",
         "navigation": "/a2a",
     }
-    assert result["paletteZhLabel"] == "打开 A2A 控制台"
+    assert result["paletteZhLabel"] == "打开 Hermes A2A UI"
     assert result["localeSwitchReregistered"] is True
     # Register-time subscriptions: the query-refresh task.update handler, the
     # running-state engine's own task.update handler (with the payload), the

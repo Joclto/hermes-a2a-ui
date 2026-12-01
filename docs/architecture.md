@@ -337,7 +337,14 @@ built with `jsx()`/`jsxs()` calls, not JSX syntax). Imports resolve to exactly
 `@hermes/plugin-sdk`, `react`, and `react/jsx-runtime`; styling uses the app's UI kit
 and theme variables only (no hardcoded colors, so light and dark themes both work).
 
-**Surfaces.** Default export: `{ id: 'hermes-a2a-ui', name: 'A2A Console', version }`.
+**Surfaces.** Default export: `{ id: 'hermes-a2a-ui', name: 'Hermes A2A UI', version }`.
+Three names, three distinct roles: the **plugin id** `hermes-a2a-ui` is the stable
+identifier everywhere (plugin.yaml `name`, package name, the `/a2a` route and API
+prefixes, env-var prefixes, the plugin-switch record) and never changes; the **display
+name** "Hermes A2A UI" is what the plugin list/search and the palette entry show; the
+**page title** ("A2A Console" / "A2A 控制台", `titleFull`) is the big heading on the page
+itself, with the sidebar row carrying just "A2A".
+
 `register(ctx)` contributes:
 
 - the full page at `/a2a` (`ROUTES_AREA`),
@@ -347,7 +354,7 @@ and theme variables only (no hardcoded colors, so light and dark themes both wor
   plugin-level running state flips (see "Plugin-level running state" below), wearing the
   `navRunning` label ("A2A · running" / "A2A · 进行中") and the `sync` codicon while any
   exchange is in flight,
-- the command palette entry `hermes-a2a-ui.open` ("Open A2A Console" / "打开 A2A 控制台"),
+- the command palette entry `hermes-a2a-ui.open` ("Open Hermes A2A UI" / "打开 Hermes A2A UI"),
 - the running-state engine's event subscriptions (below) plus the query-refresh
   subscriptions.
 

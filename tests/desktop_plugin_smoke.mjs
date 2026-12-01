@@ -456,7 +456,7 @@ assert.equal(navEn.data.path, '/a2a')
 assert.equal(navEn.data.label, 'A2A')
 assert.equal(navEn.data.codicon, 'comment-discussion')
 assert.equal(paletteEn.data.id, 'hermes-a2a-ui.open')
-assert.equal(paletteEn.data.label, 'Open A2A Console')
+assert.equal(paletteEn.data.label, 'Open Hermes A2A UI')
 paletteEn.data.run()
 assert.equal(navigations.at(-1), '/a2a')
 assert.ok(eventSubs.some(sub => sub.type === 'plugin.hermes-a2a-ui.task.update'))
@@ -470,7 +470,7 @@ const navZh = contributions.filter(item => item.area === sdkValues.SIDEBAR_NAV_A
 const paletteZh = contributions.filter(item => item.area === sdkValues.PALETTE_AREA).at(-1)
 assert.equal(navZh.data.path, '/a2a')
 assert.equal(navZh.data.label, 'A2A')
-assert.equal(paletteZh.data.label, '打开 A2A 控制台')
+assert.equal(paletteZh.data.label, '打开 Hermes A2A UI')
 assert.notEqual(paletteZh, paletteEn, 'the palette entry must be re-registered on a locale switch')
 
 // Vocabulary: en and zh expose the exact same key set.
@@ -482,7 +482,7 @@ assert.deepEqual(zhKeys, enKeys)
 activeLocale = 'en'
 localeListeners[0]()
 const paletteBack = contributions.filter(item => item.area === sdkValues.PALETTE_AREA).at(-1)
-assert.equal(paletteBack.data.label, 'Open A2A Console', 'switching back must relabel again')
+assert.equal(paletteBack.data.label, 'Open Hermes A2A UI', 'switching back must relabel again')
 
 // --- REST surface ------------------------------------------------------------------
 

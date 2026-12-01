@@ -1,4 +1,4 @@
-// A2A Console — the desktop half of the hermes-a2a-ui plugin.
+// Hermes A2A UI — the desktop half of the hermes-a2a-ui plugin.
 //
 // A single disk-plugin ESM file for the Hermes desktop app: one full page at
 // /a2a (sidebar row + command palette entry) with six tabs over the plugin's
@@ -53,7 +53,7 @@ import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 
 const VERSION = '0.2.2'
 const PLUGIN_ID = 'hermes-a2a-ui'
-const PLUGIN_NAME = 'A2A Console'
+const PLUGIN_NAME = 'Hermes A2A UI'
 const PLUGIN_ROUTE = '/a2a'
 
 // The backend's probe endpoints carry a 15 s serial budget; give ctx.rest room for it.
@@ -112,7 +112,7 @@ export const bundles = {
   en: {
     title: 'A2A',
     titleFull: 'A2A Console',
-    openCommand: 'Open A2A Console',
+    openCommand: 'Open Hermes A2A UI',
     navRunning: 'A2A · running',
     subtitle: 'Console for the built-in A2A (agent-to-agent) platform: peers, conversations, tasks, cards, debug, audit.',
     retry: 'Retry',
@@ -262,7 +262,7 @@ export const bundles = {
   zh: {
     title: 'A2A',
     titleFull: 'A2A 控制台',
-    openCommand: '打开 A2A 控制台',
+    openCommand: '打开 Hermes A2A UI',
     navRunning: 'A2A · 进行中',
     subtitle: '内置 A2A（智能体对智能体）平台的控制台：对端、对话、任务、名片、调试、审计。',
     retry: '重试',
@@ -2297,7 +2297,7 @@ export default {
           data: {
             id: `${PLUGIN_ID}.open`,
             label: ctx.i18n.t('openCommand'),
-            keywords: ['a2a', 'agents', 'console', 'peers'],
+            keywords: ['a2a', 'agents', 'console', 'peers', 'hermes'],
             run: () => host.navigate(PLUGIN_ROUTE)
           }
         }
