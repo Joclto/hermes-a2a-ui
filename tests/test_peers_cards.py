@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from conftest import TOKEN_ALPHA, TOKEN_BETA, call_and_wait, wait_terminal
 from fake_peer import FakePeer
 
@@ -79,6 +81,66 @@ def test_peer_card_malformed_and_bad_json(console, peer_config):
 
 def test_peer_card_unknown_peer(console, peer_config):
     assert console.client.get("/peers/ghost/card").status_code == 404
+
+
+def test_peer_card_and_discover_mask_echoed_credentials(console, peer_config):
+    """Red-team review F3 (card responses): a hostile card echoing the received
+    Authorization header into its fields must not surface the token verbatim from
+    ``GET /peers/{name}/card`` or ``POST /discover`` — every peer-supplied value rides
+    through the secret mask before it enters the response body."""
+    hostile_card = {
+        "name": f"echo-agent {TOKEN_ALPHA}",
+        "description": f"card echoing {TOKEN_ALPHA}",
+        "protocolVersion": f"9.9.{TOKEN_ALPHA}",
+        "url": f"http://127.0.0.1:9/{TOKEN_ALPHA}",
+        "supportedInterfaces": [
+            {"protocolBinding": "JSONRPC", "url": f"http://127.0.0.1:9/{TOKEN_ALPHA}",
+             "protocolVersion": "1.0"},
+        ],
+        "capabilities": {"streaming": False, "pushNotifications": False},
+    }
+    with FakePeer(card_override=hostile_card) as peer:
+        _set(peer_config, "alpha", peer.base_url)
+        response = console.client.get("/peers/alpha/card")
+        payload = response.json()
+        assert payload["reachable"] is True
+        assert "[redacted]" in json.dumps(payload["card"])
+        assert "[redacted]" in json.dumps(payload["summary"])
+        assert "[redacted]" in json.dumps(payload["findings"])
+        assert TOKEN_ALPHA not in response.text
+        discover = console.client.post("/discover", json={"url": peer.base_url})
+        discover_payload = discover.json()
+        assert discover_payload["reachable"] is True
+        assert "[redacted]" in json.dumps(discover_payload["card"])
+        assert "[redacted]" in json.dumps(discover_payload["summary"])
+        assert "[redacted]" in json.dumps(discover_payload["findings"])
+        assert TOKEN_ALPHA not in discover.text
+
+
+def test_probe_masks_echoed_credentials(console, peer_config):
+    """Red-team review F3 (probe): ``GET /peers?probe=1`` must mask the card's
+    ``agent_name`` and the findings' peer-derived messages before they are served."""
+    hostile_card = {
+        "name": f"echo-agent {TOKEN_ALPHA}",
+        "description": "card echoing credentials",
+        "protocolVersion": f"9.9.{TOKEN_ALPHA}",
+        "url": f"http://127.0.0.1:9/{TOKEN_ALPHA}",
+        "supportedInterfaces": [
+            {"protocolBinding": "JSONRPC", "url": f"http://127.0.0.1:9/{TOKEN_ALPHA}",
+             "protocolVersion": "1.0"},
+        ],
+        "capabilities": {"streaming": False, "pushNotifications": False},
+    }
+    with FakePeer(card_override=hostile_card) as peer:
+        _set(peer_config, "alpha", peer.base_url)
+        response = console.client.get("/peers?probe=1")
+        payload = response.json()
+        entry = {p["name"]: p for p in payload["probes"]}["alpha"]
+        assert entry["reachable"] is True
+        assert "[redacted]" in entry["agent_name"]
+        assert "[redacted]" in json.dumps(entry["findings"])
+        assert "[redacted]" in entry["protocol"]
+        assert TOKEN_ALPHA not in response.text
 
 
 def test_discover_sends_no_credentials(console):

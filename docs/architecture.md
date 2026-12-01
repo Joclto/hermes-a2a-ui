@@ -131,7 +131,7 @@ A missing built-in plugin gets **200** with `available: false` — never a 500.
 | `GET /conversations/{context_id}?limit=` | One conversation, chronological, default last 200 |
 | `PUT /conversations/{context_id}/name` | body `{name}`: stores an operator-chosen display name for the conversation, which need not exist yet. `context_id` must match `^[A-Za-z0-9_.:-]{1,128}$` (400 otherwise); the name is trimmed and must be 1–80 code points without control characters (400; 422 when the field is missing); it is credential-masked before it is stored and the response's `name` is the stored value. 503 `{ok: false, available: false, reason}` when the names file cannot be read or written |
 | `DELETE /conversations/{context_id}/name` | Drops the custom name (`cleared: false` when none was stored); 503 as above |
-| `GET /tasks?peer=` | Without `peer`: a fixed structured degradation `{"available": false, "reason": ...}` — the live inbound task store was removed (catalog rule 9: listing needs the running adapter object, and the public plugin surface has no path to it; over the A2A protocol tasks are isolated per caller identity, so a shared token would see only its own tasks — not an equivalent view, and never fabricated). With `peer`: the peer's `ListTasks` when its card advertises a JSONRPC interface |
+| `GET /tasks?peer=` | Without `peer`: a fixed structured degradation `{"available": false, "reason": ...}` — the live inbound task store was removed (catalog rule 9: listing needs the running adapter object, and the public plugin surface has no path to it; over the A2A protocol tasks are isolated per caller identity, so a shared token would see only its own tasks — not an equivalent view, and never fabricated). With `peer`: the peer's `ListTasks` when its card advertises a JSONRPC interface. Token scope follows the exchange rule: the configured token rides only to the configured origin; a card naming its JSONRPC interface on another origin gets the request without credentials (after the temporary-URL guard) and the result carries the exchange's structured `warning` (`code: "token_withheld"` with both origins and the masked `rpc_url`) — and a peer JSON-RPC error comes back as `peer_error`, masked like every other peer-supplied payload |
 | `GET /tasks/{task_id}` | Same fixed degradation (the route stays so old clients get the structured answer instead of a 404) |
 | `POST /tasks/{task_id}/cancel` | Same fixed degradation, with `canceled: false` |
 | `GET /audit?limit=&direction=&peer=` | Tail of `a2a_audit.jsonl` (default 200, max 1000), corrupt lines skipped, exact-match filters on `direction`/`peer` |
@@ -199,7 +199,10 @@ built-in function signature:
 - `safety.known_secrets()` collects the values that must never leak: configured peer
   auth tokens plus the inbound `A2A_BEARER_TOKEN` / `A2A_PEER_TOKENS` values.
   `safety.mask_json` recursively scrubs every string field of the `/rpc` and `/traffic`
-  payloads, exchange replies/artifacts/errors/progress, and (defense in depth) the
+  payloads and the `/tasks?peer=` payloads (result and peer JSON-RPC error alike),
+  exchange replies/artifacts/errors/progress, the peer card, discover, and probe
+  responses (a hostile card may echo the Authorization header it received into any
+  card field), and (defense in depth) the
   served `/audit` records and `/conversations` messages, with `[redacted]`.
 - Text typed into the panel is additionally masked against known secret values *after*
   `security.redact_outbound`, before it reaches the peer, the audit file, or the
@@ -259,7 +262,12 @@ or temporary alike:
 2. **Credentials are scoped to the configured origin.** The configured token is only
    ever sent to an `rpc_url` that is same-origin with the configured peer address —
    same scheme, host, and port (default ports normalized, http=80/https=443; userinfo on
-   either side disqualifies).
+   either side disqualifies). The comparison is structural, never string-spliced:
+   IPv4/IPv6 literal hosts are compressed via `ipaddress` first (`[::1]` and
+   `[0:0:0:0:0:0:0:1]` are one origin; a bracketed literal and a following port can
+   never splice into each other), and a malformed port (non-numeric or outside 0-65535)
+   means "no origin" — the address is treated as cross-origin (token withheld), never
+   as a wildcard.
 3. **A card-chosen address passes the temporary-URL guard.** When the card names an
    `rpc_url` on a different origin, the request passes `safety.guard_temporary_url`
    before anything is dialed; a refusal ends the exchange with `policy_refused` and no
@@ -306,9 +314,13 @@ recreated.
 ## Untrusted content
 
 Card bodies, peer replies, artifacts, peer JSON-RPC errors, audit rows, and conversation
-titles (which may carry peer text) are placed verbatim into JSON fields — never rendered, HTML-spliced, or reinterpreted. The one
-transformation applied to peer-derived strings is the secret mask described above
-(plus a 2000-char clamp on streaming progress text).
+titles (which may carry peer text) are placed verbatim into JSON fields — never rendered, HTML-spliced, or reinterpreted. The exact
+transformation set applied to peer-derived strings, and nothing else:
+`safety.mask_json(..., safety.known_secrets())` over the `/rpc` and `/tasks?peer=`
+payloads, exchange replies/artifacts/errors/progress, the peer card, discover, and
+probe responses (a hostile card may echo the Authorization header into any of its
+fields), the served `/audit` records and `/conversations` messages, plus a 2000-char
+clamp on streaming progress text.
 
 ## Degradation
 

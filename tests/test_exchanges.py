@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import time
 
+import pytest
+
 from conftest import TOKEN_ALPHA, call_and_wait, wait_terminal
 from fake_peer import FakePeer
 
@@ -90,6 +92,51 @@ def test_call_peer_bad_json(console, peer_config):
         _view, final = call_and_wait(console.client, {"peer": "alpha", "message": "hi"})
         assert final["state"] == "failed"
         assert final["error"]["kind"] == "bad_response"
+
+
+def test_call_malformed_interface_port_answers_bad_response(console, peer_config):
+    """Red-team review F5: ``http.client.InvalidURL`` is not a ``ValueError`` subclass, so
+    a card naming its JSONRPC interface with a malformed port (``:evil``) used to fall
+    into the catch-all handler and surface the bare class name. It is a
+    ``bad_response`` like every other unreadable peer answer, with the same human
+    message format."""
+    hostile_card = {
+        "name": "bad-port-agent",
+        "description": "card whose JSONRPC interface port is not a port",
+        "protocolVersion": "1.0",
+        "supportedInterfaces": [
+            {"protocolBinding": "JSONRPC", "url": "http://127.0.0.1:evil/rpc",
+             "protocolVersion": "1.0"},
+        ],
+        "capabilities": {"streaming": False, "pushNotifications": False},
+    }
+    with FakePeer(card_override=hostile_card) as peer:
+        peer_config["a2a_agents"]["alpha"]["url"] = peer.base_url
+        _view, final = call_and_wait(console.client, {"peer": "alpha", "message": "hi"})
+        assert final["state"] == "failed"
+        assert final["error"]["kind"] == "bad_response"
+        assert final["error"]["message"].startswith("peer returned an unreadable response")
+        assert final["error"]["message"] != "InvalidURL"
+
+
+def test_blocking_send_http_exception_is_bad_response(console, peer_config):
+    """Unit level: ``http.client.HTTPException`` (InvalidURL included) joins the
+    ``bad_response`` branch of ``_blocking_send``'s except chain instead of the bare
+    ``Exception`` fallback. (``console`` execs ``dashboard/plugin_api.py`` so the import
+    resolves when this file runs alone.)"""
+    import http.client
+
+    from hermes_a2a_ui.exchange import ExchangeFailed, _blocking_send
+
+    rec = type("Rec", (), {"http_status": None})()
+    with pytest.raises(ExchangeFailed) as excinfo:
+        _blocking_send(rec, "http://127.0.0.1:evil/rpc", {"jsonrpc": "2.0"}, {}, 5)
+    assert excinfo.value.kind == "bad_response"
+    assert excinfo.value.message.startswith("peer returned an unreadable response")
+    assert "InvalidURL" in excinfo.value.message
+    # the class-level contract: HTTPException is no longer the anonymous fallback
+    assert issubclass(http.client.InvalidURL, http.client.HTTPException)
+    assert not issubclass(http.client.InvalidURL, ValueError)
 
 
 def test_call_redacts_credentials_outbound(console, peer_config):

@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
-from conftest import TOKEN_INBOUND_ALICE, assert_no_tokens
+from conftest import TOKEN_ALPHA, TOKEN_INBOUND_ALICE, assert_no_tokens
 from fake_peer import FakePeer
 
 LOCAL_REASON_KEY = "no public plugin access path"
@@ -187,6 +187,20 @@ def test_tasks_peer_form_no_jsonrpc_interface(console, peer_config):
         payload = console.client.get("/tasks?peer=alpha").json()
         assert payload["reachable"] is False
         assert payload["error"]["kind"] == "bad_response"
+
+
+def test_tasks_peer_error_masks_echoed_credentials(console, peer_config):
+    """Red-team review F2: a peer answering ``ListTasks`` with a JSON-RPC error that
+    echoes our Authorization header must not push the token verbatim into the
+    ``/tasks?peer=`` response body — the ``peer_error`` rides through the same secret
+    mask the ``/rpc`` and ``/call`` error paths already apply."""
+    with FakePeer(token=TOKEN_ALPHA, rpc_body="echo_auth_error") as peer:
+        peer_config["a2a_agents"]["alpha"]["url"] = peer.base_url
+        response = console.client.get("/tasks?peer=alpha")
+        payload = response.json()
+        assert payload["ok"] is False
+        assert "[redacted]" in json.dumps(payload["peer_error"])
+        assert TOKEN_ALPHA not in response.text
 
 
 def test_inbound_token_values_never_surface(console, peer_config, inbound_tokens):

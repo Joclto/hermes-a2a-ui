@@ -356,7 +356,10 @@ def peer_tasks(peer_name: str) -> dict:
                 "error": {"kind": kind, "message": message}}
     result = {**payload_base, "available": True, "reachable": True, "supported": True}
     if isinstance(resp, dict) and "error" in resp:
-        return {**result, "ok": False, "peer_error": resp["error"]}
+        # Peer-supplied error payload: masked like every other peer-derived text (/rpc
+        # and the exchange view do the same) — a peer may echo our Authorization here.
+        return {**result, "ok": False,
+                "peer_error": safety.mask_json(resp["error"], safety.known_secrets())}
     return {**result, "ok": True,
             "result": safety.mask_json(resp.get("result") if isinstance(resp, dict) else resp,
                                        safety.known_secrets())}

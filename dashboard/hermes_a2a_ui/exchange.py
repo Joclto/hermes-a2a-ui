@@ -32,6 +32,7 @@ All network I/O here runs on a worker thread (never the event loop) with a timeo
 from __future__ import annotations
 
 import contextlib
+import http.client
 import ipaddress
 import json
 import logging
@@ -372,6 +373,9 @@ def _blocking_send(rec, rpc_url, rpc_body, headers, timeout) -> tuple:
     except (TimeoutError, socket.timeout) as exc:
         raise ExchangeFailed("timeout", "peer request timed out", 0) from exc
     except ValueError as exc:  # json.JSONDecodeError from the blocking POST
+        raise ExchangeFailed("bad_response", f"peer returned an unreadable response ({exc.__class__.__name__})",
+                             200) from exc
+    except http.client.HTTPException as exc:  # InvalidURL & friends: not ValueError subclasses
         raise ExchangeFailed("bad_response", f"peer returned an unreadable response ({exc.__class__.__name__})",
                              200) from exc
     except OSError as exc:

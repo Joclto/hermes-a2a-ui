@@ -18,6 +18,7 @@ import urllib.parse
 from typing import Any, Optional
 
 from .peerhttp import PeerRedirected
+from .safety import known_secrets, mask_json
 
 log = logging.getLogger(__name__)
 
@@ -282,7 +283,10 @@ def peer_probe(name: str, entry: dict, remaining_seconds: float) -> dict:
     except Exception as exc:  # noqa: BLE001 - any failure is a probe result, not a crash
         kind, message = error_kind(exc)
         out["error"] = {"kind": kind, "message": message}
-    return out
+    # Peer-supplied values are masked before serving — a card may echo the Authorization
+    # header the probe sent into any of its fields (same rule as the card endpoints).
+    # Our own fields (name/url/latency/booleans) pass through the mask unchanged.
+    return mask_json(out, known_secrets())
 
 
 def list_peers(probe: bool) -> dict:

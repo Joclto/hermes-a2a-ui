@@ -158,9 +158,13 @@ def peer_card(name: str) -> dict:
         kind, message = peers.error_kind(exc)
         return {"available": True, "name": name, "reachable": False,
                 "error": {"kind": kind, "message": message}}
+    secrets = safety.known_secrets()
+    # Every peer-supplied value is masked before it enters the response body: a hostile
+    # card may echo the Authorization header we sent into any of its fields.
     return {"available": True, "name": name, "reachable": True,
-            "card": card, "summary": peers.card_summary(str(peer.get("url") or ""), card),
-            "findings": peers.card_findings(card)}
+            "card": safety.mask_json(card, secrets),
+            "summary": safety.mask_json(peers.card_summary(str(peer.get("url") or ""), card), secrets),
+            "findings": safety.mask_json(peers.card_findings(card), secrets)}
 
 
 def _redirected(exc, base: dict) -> dict:
@@ -187,9 +191,13 @@ def discover(body: DiscoverBody) -> dict:
         kind, message = peers.error_kind(exc)
         return {"available": True, "url": body.url, "reachable": False,
                 "error": {"kind": kind, "message": message}}
+    secrets = safety.known_secrets()
+    # Same mask as the peer card endpoint: the hostile-card echo rule has no exceptions,
+    # ad-hoc discovery included.
     return {"available": True, "url": body.url, "reachable": True,
-            "card": card, "summary": peers.card_summary(body.url, card),
-            "findings": peers.card_findings(card),
+            "card": safety.mask_json(card, secrets),
+            "summary": safety.mask_json(peers.card_summary(body.url, card), secrets),
+            "findings": safety.mask_json(peers.card_findings(card), secrets),
             "note": "discovery sends no credentials and never writes config"}
 
 
