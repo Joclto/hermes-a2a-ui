@@ -1724,6 +1724,26 @@ assert.ok(!String(bundlesRef.en.redirected(302, '127.0.0.1')).toLowerCase().incl
 assert.ok(!String(bundlesRef.zh.redirected(302, '127.0.0.1')).includes('临时地址'),
   'R38: the zh redirected wording must not mention temporary addresses')
 
+// R39 — the backend serializes a no-warning exchange view as `warning: {}` (a stable
+// JSON shape, not null). That empty object must render NO notice at all, and must
+// never reach the wording fallback: the real host's translator CALLS function-valued
+// i18n entries (apps/desktop/src/i18n/runtime.ts render()), so probing with
+// `typeof t('tokenWithheld')` invokes the interpolator with undefined — the first
+// live 0.2.2 send crashed the panel with "Cannot read properties of undefined
+// (reading 'rpc_origin')". The stub's pluginT shares those call semantics.
+FIXTURES.thread = questionThreadFixture
+FIXTURES.exchange = { ...workingExchangeFixture, warning: {} }
+stateValues.clear()
+stateValues.set(1, 'conversations')
+stateValues.set(2, 'ctx-abc')
+stateValues.set(3, 'xchg-1')
+const r39Tree = renderPage()
+const r39Text = textContent(r39Tree)
+assert.ok(!r39Text.includes('Token not sent'), 'R39: an empty warning object must not render the notice')
+assert.ok(find(r39Tree, node => node.props && node.props['data-a2a-exchange'] === 'working'),
+  'R39: the exchange view itself must still render')
+FIXTURES.exchange = null
+
 // Restore the shared fixture state for any later block.
 FIXTURES.conversations = conversationsWith([twoConversations.conversations[0]])
 FIXTURES.threads = null
@@ -1792,6 +1812,7 @@ process.stdout.write(JSON.stringify({
     listScrollContentContainment: true,
     exchangeWarningNotice: true,
     peerTasksWarningNotice: true,
-    redirectedWordingNotTemporaryOnly: true
+    redirectedWordingNotTemporaryOnly: true,
+    warninglessViewRenders: true
   }
 }))

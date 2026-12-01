@@ -766,12 +766,16 @@ function ErrorLines({ payload, title, t }) {
 
 // Non-fatal notices (e.g. the token_withheld warning on a cross-origin rpc_url): the
 // same bordered box as the other notices (input-required, inboundWarning) — not the
-// failure style. Renders while the exchange runs and after it ends.
+// failure style. Renders while the exchange runs and after it ends. The backend
+// serializes an absent warning as {} (a stable JSON shape, not null), so the guard
+// keys on `warning.code`; and the wording is reached only through a keyed call —
+// never `typeof t(key)`, which on the real host CALLS the interpolator (here with
+// undefined) instead of returning it.
 function WarningNotice({ warning, t }) {
-  if (!warning || typeof warning !== 'object') return null
+  if (!warning || typeof warning !== 'object' || !warning.code) return null
   const detail = typeof warning.message === 'string' && warning.message
     ? warning.message
-    : (typeof t('tokenWithheld') === 'function' ? t('tokenWithheld', warning) : '')
+    : (warning.code === 'token_withheld' ? t('tokenWithheld', warning) : '')
   return jsxs('div', {
     className: 'space-y-1 rounded-md border p-2 text-xs',
     style: BORDER,
