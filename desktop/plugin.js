@@ -172,6 +172,8 @@ export const bundles = {
     sendHint: 'Enter to send, Shift+Enter for a new line.',
     inputRequired: 'The peer needs more input. Answer below to continue.',
     inboundWarning: 'This conversation was started by an inbound peer message. Continuing it sends your text to that peer as this machine, so double-check the content.',
+    exchangeWarning: 'Token not sent',
+    tokenWithheld: (warning) => `The peer's card names its JSON-RPC interface on a different origin (${warning.rpc_origin}) than the configured address (${warning.configured_origin}), so this call went out without credentials and the peer will probably answer 401. If that is expected, either add ${warning.rpc_origin} as its own peer in a2a_agents (its token is then only ever sent there), or call it from the Debug tab's raw JSON-RPC console with that address — typed addresses never carry credentials and never follow redirects.`,
     exchangeFailed: 'Exchange failed',
     exchangeCanceled: 'Canceled',
     progressLabel: 'Progress',
@@ -192,7 +194,7 @@ export const bundles = {
     discoverHint: 'Fetch an Agent Card from any policy-allowed URL. Nothing is saved and no credentials are sent.',
     discoverRun: 'Fetch',
     discoverUrlLabel: 'URL',
-    redirected: (status, target) => `HTTP ${status} redirected to ${target}; temporary addresses are never followed.`,
+    redirected: (status, target) => `HTTP ${status} redirected to ${target}; redirects are never followed.`,
     cardName: 'Name',
     cardDescription: 'Description',
     cardAddress: 'Address',
@@ -320,6 +322,8 @@ export const bundles = {
     sendHint: 'Enter 发送，Shift+Enter 换行。',
     inputRequired: '对端要求补充输入。在下面继续回复即可。',
     inboundWarning: '这条对话由入站的对端消息发起。继续它等于以本机的名义向对方发消息，请先确认内容。',
+    exchangeWarning: '未发送令牌',
+    tokenWithheld: (warning) => `对端卡片把 JSON-RPC 接口写在另一个地址（${warning.rpc_origin}），与配置的地址（${warning.configured_origin}）不同，所以本次调用不带凭据发出，对端多半会回 401。如果这是预期情况：把该地址在 a2a_agents 里单独配成一个对端（令牌只会发给它自己），或者在「调试」标签页的原始 JSON-RPC 控制台里手输该地址调用——手输地址不带任何凭据，也不跟随重定向。`,
     exchangeFailed: '交换失败',
     exchangeCanceled: '已取消',
     progressLabel: '进度',
@@ -340,7 +344,7 @@ export const bundles = {
     discoverHint: '向任何通过安全策略的地址取一张名片。不保存，也不发送任何凭据。',
     discoverRun: '获取',
     discoverUrlLabel: 'URL',
-    redirected: (status, target) => `HTTP ${status} 重定向到 ${target}；临时地址一律不跟随。`,
+    redirected: (status, target) => `HTTP ${status} 重定向到 ${target}；一律不跟随重定向。`,
     cardName: '名称',
     cardDescription: '描述',
     cardAddress: '地址',
@@ -756,6 +760,24 @@ function ErrorLines({ payload, title, t }) {
     children: [
       jsx('div', { className: 'font-medium', children: title }),
       reason ? jsx('div', { className: 'break-words text-xs', style: MUTED, children: reason }) : null
+    ]
+  })
+}
+
+// Non-fatal notices (e.g. the token_withheld warning on a cross-origin rpc_url): the
+// same bordered box as the other notices (input-required, inboundWarning) — not the
+// failure style. Renders while the exchange runs and after it ends.
+function WarningNotice({ warning, t }) {
+  if (!warning || typeof warning !== 'object') return null
+  const detail = typeof warning.message === 'string' && warning.message
+    ? warning.message
+    : (typeof t('tokenWithheld') === 'function' ? t('tokenWithheld', warning) : '')
+  return jsxs('div', {
+    className: 'space-y-1 rounded-md border p-2 text-xs',
+    style: BORDER,
+    children: [
+      jsx('div', { className: 'font-medium', style: MUTED, children: t('exchangeWarning') }),
+      detail ? jsx('div', { className: 'break-words', style: FAINT, children: detail }) : null
     ]
   })
 }
@@ -1259,6 +1281,7 @@ function ExchangeView({ view, hidePayload, t }) {
         : null,
       canceled ? jsx('div', { className: 'text-xs', style: MUTED, children: t('exchangeCanceled') }) : null,
       inputRequired ? jsx('div', { className: 'rounded-md border p-2 text-xs', style: BORDER, children: t('inputRequired') }) : null,
+      jsx(WarningNotice, { warning: view.warning, t }),
       payload,
       progress.length
         ? jsxs('details', {
@@ -1645,7 +1668,10 @@ function TasksTab({ api, selectedPeer, t, notify }) {
               : peerQuery.data && peerQuery.data.ok
                 ? jsx('div', {
                   className: 'space-y-2',
-                  children: list(peerQuery.data.result?.tasks).map(task => jsx(TaskRow, { task, t }, `peer-${text(task.id)}`))
+                  children: [
+                    jsx(WarningNotice, { warning: peerQuery.data.warning, t }),
+                    ...list(peerQuery.data.result?.tasks).map(task => jsx(TaskRow, { task, t }, `peer-${text(task.id)}`))
+                  ]
                 })
                 : peerQuery.data
                   ? jsx(ErrorLines, { payload: peerQuery.data, title: t('peerTasksFailed'), t })

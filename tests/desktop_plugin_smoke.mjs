@@ -1667,6 +1667,63 @@ assert.ok(r35Scroll, 'R35: the conversation list ScrollArea must render')
 assert.equal(r35Scroll.props.children.props.style?.contain, 'inline-size',
   'R35: the scroll content must carry inline-size containment')
 
+// R36 — an exchange view carrying a `warning` renders the token-withheld notice with
+// both origins, styled as a notice (not the red failure box), while the exchange is
+// still running AND after it completed.
+const warningFixture = {
+  code: 'token_withheld',
+  configured_origin: 'http://127.0.0.1:9001',
+  rpc_origin: 'http://127.0.0.1:9102',
+  rpc_url: 'http://127.0.0.1:9102/',
+  message: 'The configured token was not sent: the peer\'s card names its JSON-RPC interface on a different origin (http://127.0.0.1:9102) than the configured address (http://127.0.0.1:9001), so this call went out without credentials and the peer will probably answer 401. If that is expected, either add http://127.0.0.1:9102 as its own peer in a2a_agents (its token is then only ever sent there), or call it from the Debug tab\'s raw JSON-RPC console with that address — typed addresses never carry credentials and never follow redirects.'
+}
+const warnedWorking = { ...workingExchangeFixture, warning: warningFixture }
+const warnedCompleted = { ...completedExchangeFixture, warning: warningFixture }
+FIXTURES.thread = questionThreadFixture
+FIXTURES.exchange = warnedWorking
+stateValues.clear()
+stateValues.set(1, 'conversations')
+stateValues.set(2, 'ctx-abc')
+stateValues.set(3, 'xchg-1')
+const r36Working = renderPage()
+const r36WorkingText = textContent(r36Working)
+assert.match(r36WorkingText, /Token not sent/, 'R36: the warning notice must render while working')
+assert.ok(r36WorkingText.includes('http://127.0.0.1:9102') && r36WorkingText.includes('http://127.0.0.1:9001'),
+  'R36: both origins must appear in the notice')
+assert.ok(r36WorkingText.includes('a2a_agents') && r36WorkingText.includes('401'),
+  'R36: the notice must explain the remedy and the consequence')
+// Not the failure box: the working exchange has no error, so the red ErrorLines title
+// ("Exchange failed") must be absent.
+assert.ok(!r36WorkingText.includes('Exchange failed'), 'R36: a warning must not render as a failure')
+FIXTURES.exchange = warnedCompleted
+const r36Done = renderPage()
+assert.match(textContent(r36Done), /Token not sent/, 'R36: the warning must also render after completion')
+assert.ok(find(r36Done, node => node.props && node.props['data-a2a-exchange'] === 'completed'),
+  'R36: the completed exchange view must still be selected')
+FIXTURES.exchange = null
+
+// R37 — the Tasks tab's peer result carries a `warning`: the same notice renders above
+// the task rows.
+FIXTURES.peerTasks = {
+  available: true, reachable: true, supported: true, ok: true,
+  warning: warningFixture,
+  result: { tasks: [{ id: 'peer-task-9', status: { state: 'TASK_STATE_WORKING', timestamp: 1_700_000_100 }, reply: '' }] }
+}
+stateValues.set(1, 'tasks')
+stateValues.set(2, 'alpha')
+const r37Tree = renderPage()
+const r37Text = textContent(r37Tree)
+assert.match(r37Text, /Token not sent/, 'R37: the peer-tasks warning must render')
+assert.ok(r37Text.includes('peer-task-9'), 'R37: the task rows must still render below the notice')
+FIXTURES.peerTasks = null
+
+// R38 — the structured `redirected` wording no longer claims only temporary addresses
+// are protected: neither the English nor the Chinese bundle may contain that claim.
+assert.ok(!String(bundlesRef.en.redirected(302, '127.0.0.1')).toLowerCase().includes('temporary'),
+  'R38: the en redirected wording must not mention temporary addresses')
+assert.ok(!String(bundlesRef.zh.redirected(302, '127.0.0.1')).includes('临时地址'),
+  'R38: the zh redirected wording must not mention temporary addresses')
+
 // Restore the shared fixture state for any later block.
 FIXTURES.conversations = conversationsWith([twoConversations.conversations[0]])
 FIXTURES.threads = null
@@ -1732,6 +1789,9 @@ process.stdout.write(JSON.stringify({
     renameFailureKeepsDialogOpen: true,
     headerSurvivesUnlistedSelection: true,
     legacyBackendKeepsIdLabels: true,
-    listScrollContentContainment: true
+    listScrollContentContainment: true,
+    exchangeWarningNotice: true,
+    peerTasksWarningNotice: true,
+    redirectedWordingNotTemporaryOnly: true
   }
 }))
