@@ -145,12 +145,11 @@ def peer_card(name: str) -> dict:
         return _unavailable(exc)
     except safety.UrlPolicyError as exc:
         raise HTTPException(status_code=400, detail=exc.detail)
-    temporary = peers.is_temporary(peer)
     try:
         from .peerhttp import PeerRedirected
 
         headers = peerwire.auth_header(peer.get("auth") or {})
-        card = peers.fetch_card(str(peer.get("url") or ""), headers, 15, allow_redirects=not temporary)
+        card = peers.fetch_card(str(peer.get("url") or ""), headers, 15)
     except PeerRedirected as exc:
         return _redirected(exc, {"available": True, "name": name, "reachable": False})
     except PluginUnavailable as exc:
@@ -165,7 +164,7 @@ def peer_card(name: str) -> dict:
 
 
 def _redirected(exc, base: dict) -> dict:
-    """Structured 3xx result for a temporary address (status + Location host; never followed)."""
+    """Structured 3xx result (status + Location host; never followed — any peer)."""
     return {**base, "redirect": exc.payload(),
             "error": {"kind": "redirected", "message": exc.message()}}
 
@@ -179,7 +178,7 @@ def discover(body: DiscoverBody) -> dict:
     try:
         from .peerhttp import PeerRedirected
 
-        card = peers.fetch_card(body.url, {}, 15, allow_redirects=False)  # ad-hoc: no credentials, no redirects
+        card = peers.fetch_card(body.url, {}, 15)  # ad-hoc: no credentials, no redirects
     except PeerRedirected as exc:
         return _redirected(exc, {"available": True, "url": body.url, "reachable": False})
     except PluginUnavailable as exc:
@@ -265,13 +264,8 @@ def rpc(body: RpcBody) -> dict:
     timeout = min(int(body.timeout), int(peer.get("timeout") or body.timeout))
     started = time.time()
     ts = state.iso_now()
-    temporary = peers.is_temporary(peer)
     try:
-        if temporary:
-            # Operator-entered address: 3xx answers come back structured, never followed.
-            resp = peerhttp.post_json(target_url, request_body, headers, max(1, timeout))
-        else:
-            resp = peerwire.http_post_json(target_url, request_body, headers, max(1, timeout))
+        resp = peerwire.http_post_json(target_url, request_body, headers, max(1, timeout))
     except peerhttp.PeerRedirected as exc:
         return _rpc_response_body(None, target_url, method, request_body, exc.status,
                                   (time.time() - started) * 1000, ts,

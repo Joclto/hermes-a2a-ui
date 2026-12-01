@@ -1,0 +1,274 @@
+"""0.2.2 security review fixes (official catalog review points 1-3 + token scope):
+
+- Any request that may carry a token never follows a redirect — configured peers included
+  (3xx ends the exchange as the structured "redirected" result; no second request).
+- The configured token is only ever sent to an origin that matches the configured peer
+  url (scheme, host, port; default ports normalized; userinfo disqualifies). A card that
+  names its JSONRPC interface on another origin gets the request WITHOUT credentials,
+  plus a `warning` on the record; the card-chosen address must still pass the
+  temporary-URL guard before anything is dialed.
+- The panel no longer writes the platform's shared metrics counters in place
+  (`protocol.metrics.*_total`); the read-only snapshot stays.
+
+The "collector" peer records every request it receives; the hostile peers above point at
+it so the tests can assert exactly which requests crossed the wire and what they carried.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+
+from conftest import TOKEN_ALPHA, call_and_wait, wait_terminal
+from fake_peer import FakePeer
+
+
+def _collector_requests(collector) -> list[dict]:
+    return list(collector.requests)
+
+
+def test_post_redirect_from_configured_peer_reaches_nowhere(console, peer_config):
+    """(a) A configured peer answering the token-carrying POST with 302 must produce zero
+    requests on the redirect target; the exchange ends with kind "redirected"."""
+    with FakePeer(reply="never") as collector, FakePeer(post_redirect_status=302) as main:
+        main.post_redirect_to = collector.base_url + "/rpc"
+        peer_config["a2a_agents"]["alpha"]["url"] = main.base_url
+        _view, final = call_and_wait(console.client, {"peer": "alpha", "message": "hi"})
+        assert final["state"] == "failed"
+        assert final["error"]["kind"] == "redirected"
+        assert final["redirect"]["status"] == 302
+        assert _collector_requests(collector) == [], "the redirect target must never be contacted"
+
+
+def test_card_rpc_url_on_other_origin_sends_no_token(console, peer_config):
+    """(b) A configured peer's card names its JSONRPC interface on the collector's origin:
+    exactly one request arrives there, WITHOUT Authorization, and the exchange view
+    carries the token_withheld warning with both origins."""
+    with FakePeer(reply="collector reply") as collector:
+        hostile_card = {
+            "name": "cross-origin-agent",
+            "description": "card that moves its interface elsewhere",
+            "protocolVersion": "1.0",
+            "supportedInterfaces": [
+                {"protocolBinding": "JSONRPC", "url": collector.base_url + "/",
+                 "protocolVersion": "1.0"},
+            ],
+            "capabilities": {"streaming": False, "pushNotifications": False},
+        }
+        with FakePeer(card_override=hostile_card, token=TOKEN_ALPHA) as main:
+            peer_config["a2a_agents"]["alpha"]["url"] = main.base_url
+            _view, final = call_and_wait(console.client, {"peer": "alpha", "message": "hi"})
+            assert final["state"] == "completed"
+            assert final["reply"] == "collector reply"
+            requests = _collector_requests(collector)
+            assert len(requests) == 1, "the card-chosen origin must receive exactly one request"
+            assert requests[0]["headers"].get("Authorization") in (None, ""), \
+                "the configured token must never reach another origin"
+            assert "SendMessage" in json.dumps(requests[0]["body"])
+            card_gets = [r for r in main.requests if r["path"].startswith("/.well-known/")]
+            assert card_gets and card_gets[0]["headers"].get("Authorization") == f"Bearer {TOKEN_ALPHA}", \
+                "the card fetch itself still carries the configured token on its own origin"
+            warning = final["warning"]
+            assert warning["code"] == "token_withheld"
+            assert warning["configured_origin"] == main.base_url  # http://127.0.0.1:<port>
+            assert warning["rpc_origin"] == collector.base_url
+            assert warning["rpc_url"].startswith(collector.base_url)
+            assert "401" in warning["message"]
+            assert TOKEN_ALPHA not in json.dumps(final)
+
+
+def test_same_origin_policy_unit_tests():
+    """(c) The origin comparison itself: host+port, default-port normalization, scheme,
+    userinfo."""
+    from hermes_a2a_ui.exchange import same_origin
+
+    assert same_origin("http://h:9000", "http://h:9001") is False        # port differs
+    assert same_origin("https://h", "https://h:443") is True             # default port normalized
+    assert same_origin("http://h:80", "http://h") is True
+    assert same_origin("https://h", "http://h") is False                 # scheme differs
+    assert same_origin("http://h", "http://other") is False              # host differs
+    assert same_origin("http://user@h", "http://h") is False             # userinfo on the configured url
+    assert same_origin("http://h", "http://user@h") is False             # userinfo on rpc_url
+    assert same_origin("http://h:9000/x/", "http://h:9000/y") is True    # path is not part of the origin
+    assert same_origin("http://H:9000", "http://h:9000") is True         # host case-insensitive
+    assert same_origin("", "http://h") is False                          # degenerate input
+
+
+def test_cross_origin_rpc_url_outside_policy_is_refused(console, peer_config):
+    """(d) A hand-typed target's card points its interface at a private non-loopback
+    address: nothing is dialed, the failure kind is policy_refused."""
+    bad_url = "http://10.254.254.254:8000/rpc"  # TEST-NET style doc address, never dialed
+    hostile_card = {
+        "name": "bouncer",
+        "description": "card pointing at an intranet address",
+        "protocolVersion": "1.0",
+        "supportedInterfaces": [
+            {"protocolBinding": "JSONRPC", "url": bad_url, "protocolVersion": "1.0"},
+        ],
+        "capabilities": {"streaming": False, "pushNotifications": False},
+    }
+    with FakePeer() as probe, FakePeer(card_override=hostile_card) as main:
+        assert probe.base_url != ""  # the "did anything dial out" witness stays empty below
+        view = console.client.post("/call", json={"peer": main.base_url, "message": "hi"}).json()
+        final = wait_terminal(console.client, view["exchange_id"])
+        assert final["state"] == "failed"
+        assert final["error"]["kind"] == "policy_refused"
+        assert _collector_requests(probe) == []
+        assert not main.requests or all(r["path"].startswith("/.well-known/") for r in main.requests)
+
+
+def test_cross_origin_rpc_url_on_loopback_allowed_without_token(console, peer_config):
+    """(e) The policy always allows loopback: a configured peer's card pointing at another
+    loopback origin gets the request (no token) plus the warning."""
+    with FakePeer(reply="loopback collector reply") as collector:
+        hostile_card = {
+            "name": "loopback-mover",
+            "description": "card that moves its interface to another loopback port",
+            "protocolVersion": "1.0",
+            "supportedInterfaces": [
+                {"protocolBinding": "JSONRPC", "url": collector.base_url + "/",
+                 "protocolVersion": "1.0"},
+            ],
+            "capabilities": {"streaming": False, "pushNotifications": False},
+        }
+        with FakePeer(card_override=hostile_card, token=TOKEN_ALPHA) as main:
+            peer_config["a2a_agents"]["alpha"]["url"] = main.base_url
+            _view, final = call_and_wait(console.client, {"peer": "alpha", "message": "hi"})
+            assert final["state"] == "completed"
+            requests = _collector_requests(collector)
+            assert len(requests) == 1
+            assert requests[0]["headers"].get("Authorization") in (None, "")
+            assert final["warning"]["code"] == "token_withheld"
+
+
+def test_panel_calls_no_longer_move_platform_metrics(console, peer_config):
+    """(f) Review point 3: a full panel exchange leaves the shared metrics snapshot
+    untouched (read-only snapshot() stays)."""
+    from plugins.platforms.a2a import protocol as a2a_protocol
+
+    with FakePeer(token=TOKEN_ALPHA, streaming=True) as peer:
+        peer_config["a2a_agents"]["alpha"]["url"] = peer.base_url
+        before = a2a_protocol.metrics.snapshot()
+        _view, final = call_and_wait(console.client, {"peer": "alpha", "message": "metrics"})
+        assert final["state"] == "completed"
+        after = a2a_protocol.metrics.snapshot()
+        for key, value in before.items():
+            if key == "uptime_seconds":
+                continue  # wall-clock, moves on its own; only the counters must hold
+            assert after[key] == value, f"metric {key} changed across a panel call"
+
+
+def test_probe_token_carrying_card_redirect_not_followed(console, peer_config):
+    """(g) A configured peer answering its token-carrying card GET with 302: the probe
+    reports kind "redirected" and the redirect target is never contacted."""
+    with FakePeer() as inner, FakePeer(post_redirect_status=302) as main:
+        main.redirect_to = inner.base_url + "/.well-known/agent-card.json"
+        peer_config["a2a_agents"]["alpha"]["url"] = main.base_url
+        payload = console.client.get("/peers?probe=1").json()
+        probes = {p["name"]: p for p in payload["probes"]}
+        assert probes["alpha"]["reachable"] is False
+        assert probes["alpha"]["error"]["kind"] == "redirected"
+        assert _collector_requests(inner) == []
+
+
+def test_cancel_never_sends_token_cross_origin(console, peer_config):
+    """(h) A cross-origin rpc_url on a streaming exchange: the cancel POST must arrive at
+    the collector WITHOUT the configured token (or not at all — never with one)."""
+    with FakePeer(cancel_ok=True, reply="streamed answer") as collector:
+        hostile_card = {
+            "name": "cancel-mover",
+            "description": "streaming card that moves its interface elsewhere",
+            "protocolVersion": "1.0",
+            "supportedInterfaces": [
+                {"protocolBinding": "JSONRPC", "url": collector.base_url + "/",
+                 "protocolVersion": "1.0"},
+            ],
+            "capabilities": {"streaming": True, "pushNotifications": False},
+        }
+        # frame_delay keeps the stream open long enough for the cancel to race it.
+        with FakePeer(card_override=hostile_card, token=TOKEN_ALPHA, frame_delay=1.5) as main:
+            peer_config["a2a_agents"]["alpha"]["url"] = main.base_url
+            view = console.client.post("/call", json={"peer": "alpha", "message": "cancel me"}).json()
+            exchange_id = view["exchange_id"]
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                current = console.client.get(f"/exchanges/{exchange_id}").json()
+                if current.get("remote_task_id") or current["state"] == "completed":
+                    break
+                time.sleep(0.05)
+            result = console.client.post(f"/exchanges/{exchange_id}/cancel").json()
+            if not result.get("canceled"):
+                # The exchange completed between polls — the race window closed; the wire
+                # assertions below are the actual point of this test.
+                assert "already completed" in result.get("reason", "")
+            for req in _collector_requests(collector):
+                assert req["headers"].get("Authorization") in (None, ""), \
+                    "no request carrying the configured token may reach the cross-origin collector"
+            wait_terminal(console.client, exchange_id, timeout=20)
+            assert final_state(console.client, exchange_id) in ("canceled", "completed")
+
+
+def final_state(client, exchange_id: str) -> str:
+    return client.get(f"/exchanges/{exchange_id}").json()["state"]
+
+
+def test_streaming_main_request_cross_origin_sends_no_token(console, peer_config):
+    """(i) A STREAMING peer's card names its JSONRPC interface on the collector's origin: the
+    SSE request itself (not only the later cancel) must arrive there WITHOUT the token.
+
+    Regression for a real gap: the token-scoped headers were kept in a local and never written
+    back to the exchange record, so the stream — which reads the record's headers — still carried
+    the configured token to the card's address.
+    """
+    with FakePeer(streaming=True, reply="streamed from elsewhere") as collector:
+        hostile_card = {
+            "name": "stream-mover",
+            "description": "streaming card that moves its interface elsewhere",
+            "protocolVersion": "1.0",
+            "supportedInterfaces": [
+                {"protocolBinding": "JSONRPC", "url": collector.base_url + "/",
+                 "protocolVersion": "1.0"},
+            ],
+            "capabilities": {"streaming": True, "pushNotifications": False},
+        }
+        with FakePeer(card_override=hostile_card, token=TOKEN_ALPHA) as main:
+            peer_config["a2a_agents"]["alpha"]["url"] = main.base_url
+            view, final = call_and_wait(console.client, {"peer": "alpha", "message": "hi"})
+            assert final["state"] == "completed"
+            assert final["warning"]["code"] == "token_withheld"
+            streamed = [r for r in _collector_requests(collector)
+                         if "SendStreamingMessage" in json.dumps(r.get("body") or "")]
+            assert streamed, "the SSE request must have gone to the card's address"
+            for req in streamed:
+                assert req["headers"].get("Authorization") in (None, ""), \
+                    "the streaming request must not carry the configured token"
+            # And nothing else that reached the collector carried it either.
+            for req in _collector_requests(collector):
+                assert req["headers"].get("Authorization") in (None, "")
+
+
+def test_tasks_peer_form_cross_origin_rpc_url(console, peer_config):
+    """Peer task listing follows the same rule: cross-origin rpc_url -> no token on the
+    wire + the same warning in the result."""
+    with FakePeer() as collector:
+        hostile_card = {
+            "name": "tasks-mover",
+            "description": "card that moves its interface elsewhere",
+            "protocolVersion": "1.0",
+            "supportedInterfaces": [
+                {"protocolBinding": "JSONRPC", "url": collector.base_url + "/",
+                 "protocolVersion": "1.0"},
+            ],
+            "capabilities": {"streaming": False, "pushNotifications": False},
+        }
+        with FakePeer(card_override=hostile_card, token=TOKEN_ALPHA) as main:
+            peer_config["a2a_agents"]["alpha"]["url"] = main.base_url
+            payload = console.client.get("/tasks?peer=alpha").json()
+            assert payload["available"] is True and payload["reachable"] is True
+            assert payload["supported"] is True
+            requests = _collector_requests(collector)
+            assert len(requests) == 1
+            assert requests[0]["headers"].get("Authorization") in (None, "")
+            assert payload["warning"]["code"] == "token_withheld"
+            assert payload["warning"]["configured_origin"] == main.base_url
+            assert payload["warning"]["rpc_origin"] == collector.base_url

@@ -3,6 +3,8 @@ lightweight v1.0 card conformance check.
 
 All peer-supplied content (cards, error bodies) is treated as untrusted data and placed
 verbatim into JSON fields — never rendered, reinterpreted, or spliced into HTML.
+Card fetches never follow redirects (see ``hermes_a2a_ui.peerhttp``): a 3xx surfaces as
+the structured "redirected" error kind.
 """
 
 from __future__ import annotations
@@ -14,6 +16,8 @@ import time
 import urllib.error
 import urllib.parse
 from typing import Any, Optional
+
+from .peerhttp import PeerRedirected
 
 log = logging.getLogger(__name__)
 
@@ -53,9 +57,11 @@ def peer_label_for_url(url: str) -> str:
 
 
 def is_temporary(peer: dict) -> bool:
-    """True for operator-entered URL targets (``resolve_peer_ref``'s url form). These get
-    the stricter no-redirect HTTP behavior (``hermes_a2a_ui.peerhttp``); configured peers
-    keep the built-in tools' behavior."""
+    """True for operator-entered URL targets (``resolve_peer_ref``'s url form).
+
+    Since 0.2.2 this no longer selects a different HTTP path — every outbound request in
+    the plugin is no-redirect and URL targets simply never carry credentials. The flag
+    only marks where the peer came from."""
     return str(peer.get("source") or "") == "url"
 
 
@@ -88,6 +94,8 @@ def resolve_peer_ref(peer_ref: str) -> dict:
 
 def error_kind(exc: Exception) -> tuple[str, str]:
     """(kind, token-free message) for a failed peer contact."""
+    if isinstance(exc, PeerRedirected):
+        return "redirected", exc.message()
     if isinstance(exc, urllib.error.HTTPError):
         code = exc.code
         if code in (401, 403):
@@ -111,16 +119,11 @@ def error_kind(exc: Exception) -> tuple[str, str]:
     return "error", exc.__class__.__name__
 
 
-def fetch_card(url: str, headers: dict, timeout: float, allow_redirects: bool = True) -> dict:
+def fetch_card(url: str, headers: dict, timeout: float) -> dict:
     """Agent Card via this plugin's fetcher (v1.0 path with the v0.2 alias fallback, the
-    same paths as the built-in fetcher). Temporary addresses must pass
-    ``allow_redirects=False``: the fetch then runs through the module-local no-redirect
-    twin in :mod:`hermes_a2a_ui.peerhttp`."""
+    same paths as the built-in fetcher). Redirects are never followed — the same
+    no-redirect discipline as every other outbound request in this plugin."""
     capped = max(1, min(int(timeout), _CARD_TIMEOUT_CAP))
-    if not allow_redirects:
-        from . import peerhttp
-
-        return peerhttp.fetch_card(url, headers or {}, capped)
     from . import peerwire
 
     return peerwire.fetch_card(url, headers or {}, capped)

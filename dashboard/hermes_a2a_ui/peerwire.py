@@ -7,9 +7,18 @@ The semantics mirror the built-in source step for step; ``tests/test_peerwire_pa
 diffs every function against the built-in original when that import is possible.
 
 Configured peers keep the built-in modules for everything public (redaction, audit,
-persistence, metrics, reply extraction over ``protocol.*``); only the private plumbing
-is re-implemented here. Temporary (operator-entered URL) targets keep the stricter
-no-redirect behavior of ``hermes_a2a_ui.peerhttp``.
+persistence, reply extraction over ``protocol.*``); only the private plumbing
+is re-implemented here.
+
+Intentional deviation from the built-in helpers (0.2.2, official catalog review): the
+HTTP functions here (``http_json`` and everything built on it) deliberately do NOT
+follow redirects like the built-in default opener. The built-in ``urlopen`` forwards the
+Authorization header to whatever host a 3xx names; since the configured token may ride
+on these requests, every outbound call in this plugin — configured peers included —
+runs through ``hermes_a2a_ui.peerhttp``'s no-redirect opener instead, and a 3xx
+surfaces as the structured ``PeerRedirected`` result (never a second request).
+``tests/test_peerwire_parity.py`` records this as the one known wire-behavior
+difference; the request shape (headers, body, A2A-Version) is unchanged.
 """
 
 from __future__ import annotations
@@ -17,8 +26,9 @@ from __future__ import annotations
 import json
 import logging
 import urllib.error
-import urllib.request
 from typing import Any, Optional
+
+from . import peerhttp
 
 log = logging.getLogger(__name__)
 
@@ -63,8 +73,10 @@ def auth_header(auth: dict) -> dict:
 
 
 def http_json(url: str, headers: dict, timeout: int, method: str, data: Optional[bytes] = None) -> dict:
+    """Wire twin of the built-in ``_http_json`` with one intentional deviation: redirects
+    are never followed (see the module docstring) — a 3xx raises ``PeerRedirected``."""
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with peerhttp.open_no_redirect(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -91,7 +103,7 @@ def http_post_json(url: str, body: dict, headers: dict, timeout: int) -> dict:
 
 def fetch_card(base_url: str, headers: dict, timeout: int) -> dict:
     """GET the v1.0 agent-card.json; on 404 fall back to the v0.2 agent.json alias
-    (the built-in tools module keeps a private twin; redirects follow like the built-in default)."""
+    (the built-in tools module keeps a private twin; redirects refused — module deviation)."""
     base = base_url.rstrip("/")
     try:
         return http_get_json(base + "/.well-known/agent-card.json", headers, timeout)

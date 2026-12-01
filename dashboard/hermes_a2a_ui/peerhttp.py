@@ -1,16 +1,17 @@
-"""No-redirect HTTP helpers for operator-entered (temporary) peer addresses.
+"""No-redirect HTTP helpers — every request that may carry a token goes through here.
 
-urllib's default opener follows 3xx responses, so an address that passed the SSRF
-check could bounce the actual request into an intranet or cloud-metadata target.
-Every request to a temporary address (card fetch, JSON-RPC POST, SSE stream) therefore
-runs through a module-local opener that refuses to follow redirects and surfaces the
-3xx as a structured :class:`PeerRedirected` result (status + Location host) — no second
-request is ever issued to the new address.
+urllib's default opener follows 3xx responses and keeps the Authorization header, so a
+redirect would hand the configured token to whatever host the 3xx names. Since 0.2.2 the
+no-redirect rule is universal in this plugin (configured peers included): every card
+fetch, JSON-RPC POST, SSE stream, and remote cancel runs through the module-local opener
+below, which refuses to follow redirects and surfaces the 3xx as a structured
+:class:`PeerRedirected` result (status + Location host) — no second request is ever
+issued to the new address.
 
 The opener is built once here and used explicitly; ``install_opener`` is never called
 (this backend shares the gateway process with Hermes, whose own requests must keep the
-global default opener). Configured peers keep the built-in tools' behavior and do not
-use this module.
+global default opener). All callers use the public :func:`open_no_redirect` (and the
+request-level helpers); the refusal behavior itself is not configurable.
 """
 
 from __future__ import annotations
@@ -60,7 +61,8 @@ def _location_host(location: str) -> str:
 
 
 class PeerRedirected(Exception):
-    """A temporary target answered 3xx. Carries the structured result; never followed."""
+    """A peer answered 3xx. Carries the structured result; never followed — regardless
+    of whether the peer is a temporary address or a configured one."""
 
     def __init__(self, status: int, location: str):
         super().__init__(f"HTTP {status} redirect (not followed)")
@@ -70,15 +72,19 @@ class PeerRedirected(Exception):
 
     def message(self) -> str:
         host = self.location_host or "<unspecified>"
-        return (f"peer answered HTTP {self.status} with a redirect; temporary addresses are "
-                f"never followed (Location host: {host})")
+        return (f"peer answered HTTP {self.status} with a redirect; redirects are never "
+                f"followed (Location host: {host})")
 
     def payload(self) -> dict:
         """Structured result for API responses: status code + Location host only."""
         return {"status": self.status, "location_host": self.location_host}
 
 
-def _open_no_redirect(request: urllib.request.Request, timeout: float):
+def open_no_redirect(request: urllib.request.Request, timeout: float):
+    """Open *request* on the shared no-redirect opener: a 3xx answer raises
+    :class:`PeerRedirected` (structured), anything else behaves like ``urlopen``.
+    This is the only outbound path in this plugin — token-carrying requests must never
+    follow redirects."""
     try:
         return _NO_REDIRECT_OPENER.open(request, timeout=timeout)
     except urllib.error.HTTPError as exc:
@@ -95,7 +101,7 @@ def _open_no_redirect(request: urllib.request.Request, timeout: float):
 def get_json(url: str, headers: Optional[dict] = None, timeout: int = 30) -> Any:
     """GET + JSON decode, redirects refused (same decode as the built-in ``_http_get_json``)."""
     request = urllib.request.Request(url, headers=headers or {}, method="GET")
-    with _open_no_redirect(request, timeout) as resp:
+    with open_no_redirect(request, timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -103,13 +109,13 @@ def post_json(url: str, body: dict, headers: Optional[dict] = None, timeout: int
     """JSON-RPC POST, redirects refused (same wire shape as the built-in ``_http_post_json``)."""
     hdrs = {"Content-Type": "application/json", "A2A-Version": PROTOCOL_VERSION, **(headers or {})}
     request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=hdrs, method="POST")
-    with _open_no_redirect(request, timeout) as resp:
+    with open_no_redirect(request, timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
 def open_stream(request: urllib.request.Request, timeout: float):
     """Open an SSE stream, redirects refused; the caller owns the response context."""
-    return _open_no_redirect(request, timeout)
+    return open_no_redirect(request, timeout)
 
 
 def fetch_card(url: str, headers: Optional[dict] = None, timeout: int = 30) -> dict:

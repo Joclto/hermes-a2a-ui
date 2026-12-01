@@ -2,16 +2,25 @@
 
 Semantics deliberately mirror the built-in client tool's send path:
 outbound text goes through ``security.redact_outbound``, the send and the reply go
-through ``security.audit`` and ``protocol.persist_message``, and the shared protocol
-metrics are counted. The private peer-wire plumbing (auth header, card fetch, RPC URL
-selection, blocking POST) comes from this plugin's own :mod:`hermes_a2a_ui.peerwire`
-copies of the built-in helpers (catalog rule 9: public names only). Two compat-safe
-markers distinguish panel-initiated records without changing any built-in signature
-(documented in ``docs/architecture.md``):
+through ``security.audit`` and ``protocol.persist_message``. The private peer-wire
+plumbing (auth header, card fetch, RPC URL selection, blocking POST) comes from this
+plugin's own :mod:`hermes_a2a_ui.peerwire` copies of the built-in helpers (catalog rule
+9: public names only). Two compat-safe markers distinguish panel-initiated records
+without changing any built-in signature (documented in ``docs/architecture.md``):
 
 - audit records written here carry a ``"[hermes-a2a-ui] "`` summary prefix;
 - persisted user entries carry ``input_id="hermes-a2a-ui:<exchange_id>"`` (the existing
   free-form field), so the conversation log can tell panel turns from inbound turns.
+
+Token scope (0.2.2, official catalog review): every request that may carry the
+configured token runs through the no-redirect opener (``peerhttp``), and the token is
+only ever sent when the card-chosen ``rpc_url`` is same-origin with the configured peer
+url (:func:`same_origin`). A cross-origin ``rpc_url`` still gets the request — without
+credentials, after passing the temporary-URL guard — and the exchange record carries a
+structured ``warning`` (code ``token_withheld``) explaining what happened and how to
+proceed. The shared platform metrics counters are NOT written here (read-only
+``protocol.metrics.snapshot()`` remains); panel calls no longer inflate the platform's
+own traffic numbers.
 
 Streaming peers (card ``capabilities.streaming``) get ``SendStreamingMessage`` (SSE,
 v1.0 PascalCase like the built-in ``SendMessage``); every status update becomes a
@@ -29,6 +38,7 @@ import socket
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Optional
 
@@ -42,6 +52,9 @@ INPUT_ID_PREFIX = "hermes-a2a-ui:"
 PROGRESS_TEXT_LIMIT = 2000
 STREAM_RPC_METHOD = "SendStreamingMessage"  # v1.0 PascalCase, same convention as built-in SendMessage
 CANCEL_TIMEOUT = 10
+
+# Default ports normalized in the same-origin comparison (https://h == https://h:443).
+_DEFAULT_PORTS = {"http": 80, "https": 443}
 
 # Peer task states the panel understands (A2A v1.0 SCREAMING_SNAKE_CASE normalized here).
 _STATE_ALIASES = {
@@ -79,6 +92,78 @@ class ExchangeFailed(Exception):
         self.kind = kind
         self.message = message
         self.http_status = http_status
+
+
+def origin_of(url: str) -> str:
+    """``scheme://host[:port]`` for an http(s) URL (lowercased host, default port kept
+    implicit); ``""`` when the URL has no usable scheme/host."""
+    try:
+        parsed = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return ""
+    scheme = (parsed.scheme or "").strip().lower()
+    host = (parsed.hostname or "").strip().lower()
+    if scheme not in _DEFAULT_PORTS or not host:
+        return ""
+    port = parsed.port
+    if port is None or _DEFAULT_PORTS[scheme] == port:
+        return f"{scheme}://{host}"
+    return f"{scheme}://{host}:{port}"
+
+
+def same_origin(configured_url: str, rpc_url: str) -> bool:
+    """True when *rpc_url* may carry the credentials configured for *configured_url*:
+    same scheme, same host (``urlsplit().hostname``, lowercased) and same port with
+    default ports normalized (http=80, https=443); any userinfo on either side
+    disqualifies. Path/query/fragment are not part of the origin."""
+    try:
+        configured = urllib.parse.urlsplit(configured_url or "")
+        rpc = urllib.parse.urlsplit(rpc_url or "")
+    except ValueError:
+        return False
+    if configured.username or configured.password or rpc.username or rpc.password:
+        return False
+    configured_origin = origin_of(configured_url)
+    rpc_origin = origin_of(rpc_url)
+    return bool(configured_origin) and configured_origin == rpc_origin
+
+
+def token_guard(rpc_url: str, configured_url: str, headers: dict) -> tuple[dict, Optional[dict]]:
+    """Scope credentials to the configured peer's origin.
+
+    Returns ``(headers, warning)``. Same origin (or an empty header set — hand-typed
+    targets never carry credentials): the headers pass through unchanged with no
+    warning. Cross origin with a configured token: the Authorization header is dropped
+    and a structured ``warning`` is returned — the caller records it on the result so
+    the UI can explain why the peer will answer 401 and what to do about it.
+
+    Note the guard-decision rule lives in :func:`needs_temporary_guard`: even a
+    credential-less request to a cross-origin ``rpc_url`` must pass the temporary-URL
+    policy before anything is dialed (a hostile card cannot aim the follow-up at an
+    intranet address).
+    """
+    from . import safety
+
+    if not headers or same_origin(configured_url, rpc_url):
+        return headers, None
+    configured_origin = origin_of(configured_url)
+    rpc_origin = origin_of(rpc_url)
+    message = (
+        f"The configured token was not sent: the peer's card names its JSON-RPC interface on a "
+        f"different origin ({rpc_origin}) than the configured address ({configured_origin}), so this "
+        f"call went out without credentials and the peer will probably answer 401. If that is expected, "
+        f"either add {rpc_origin} as its own peer in a2a_agents (its token is then only ever sent there), "
+        f"or call it from the Debug tab's raw JSON-RPC console with that address — typed addresses never "
+        f"carry credentials and never follow redirects."
+    )
+    warning = {
+        "code": "token_withheld",
+        "configured_origin": configured_origin,
+        "rpc_origin": rpc_origin,
+        "rpc_url": safety.mask_text(rpc_url, safety.known_secrets()),
+        "message": message,
+    }
+    return {k: v for k, v in headers.items() if k.lower() != "authorization"}, warning
 
 
 def _modules():
@@ -130,8 +215,8 @@ def _run(rec, peer_ref: str, peer: dict, message: str) -> None:
     try:
         _run_inner(rec, peer_ref, peer, message)
     except PeerRedirected as exc:
-        # A temporary target tried to bounce us elsewhere (30x): reported as a structured
-        # result, no second request ever issued (see hermes_a2a_ui.peerhttp).
+        # A peer tried to bounce us elsewhere (30x): reported as a structured result,
+        # no second request ever issued (see hermes_a2a_ui.peerhttp).
         _fail(rec, "redirected", exc.message(), exc.status, redirect=exc.payload())
     except ExchangeFailed as exc:
         _fail(rec, exc.kind, exc.message, exc.http_status)
@@ -156,19 +241,10 @@ def _run_inner(rec, peer_ref: str, peer: dict, message: str) -> None:
     headers = peerwire.auth_header(peer.get("auth") or {})
     rec._headers = headers
     timeout = int(peer.get("timeout") or 120)
-    # Operator-entered temporary targets (URL form) never follow redirects: every request
-    # runs through peerhttp and a 3xx becomes the exchange's structured terminal result.
-    from .peers import is_temporary
-
-    no_redirect = is_temporary(peer)
-    rec._no_redirect = no_redirect
 
     card = None
     try:
-        if no_redirect:
-            card = peerhttp.fetch_card(base_url, headers, min(timeout, 30))
-        else:
-            card = peerwire.fetch_card(base_url, headers, min(timeout, 30))
+        card = peerwire.fetch_card(base_url, headers, min(timeout, 30))
     except PeerRedirected:
         raise  # _run turns this into the structured redirect result
     except Exception:
@@ -176,14 +252,33 @@ def _run_inner(rec, peer_ref: str, peer: dict, message: str) -> None:
     rec._card = card if isinstance(card, dict) else None
     rpc_url = peerwire.rpc_url(base_url, rec._card)
     rec._rpc_url = rpc_url
+
+    # Token scope (0.2.2): the configured token only rides to the configured origin.
+    # A cross-origin rpc_url still gets the request — without credentials — after the
+    # temporary-URL guard approves it. The guard applies whenever the request would go
+    # somewhere other than the configured origin (credential-less hand-typed targets
+    # included), so a hostile card cannot aim the follow-up at an intranet address.
+    headers, warning = token_guard(rpc_url, base_url, headers)
+    if warning is not None:
+        enforce_temporary_url(rpc_url)  # ExchangeFailed(policy_refused) when refused
+        rec.warning = warning
+    elif not same_origin(base_url, rpc_url):
+        # No token on this request anyway (hand-typed target, or a peer without auth):
+        # the address is still card-chosen, so the same policy applies before dialing.
+        enforce_temporary_url(rpc_url)
+    # Every later request of this exchange (the SSE stream, the remote cancel) reads
+    # rec._headers, so it must hold the token-scoped set — not the configured peer's raw
+    # credentials, or a cross-origin rpc_url would receive the token on those paths.
+    rec._headers = dict(headers)
     iface = peerwire.select_jsonrpc_interface(rec._card)
     tenant = str(iface["tenant"]) if iface and iface.get("tenant") else str(peer.get("tenant") or "")
 
     ctx = rec.context_id or protocol.new_context_id()
     rec.context_id = ctx
-    # Same semantic steps as the built-in send: redact -> audit -> persist -> metrics.
-    # Additionally, any *known* credential value typed into the panel is masked before the
-    # text reaches the peer, the audit log, or the conversation file.
+    # Same semantic steps as the built-in send: redact -> audit -> persist. Additionally,
+    # any *known* credential value typed into the panel is masked before the text reaches
+    # the peer, the audit log, or the conversation file. The platform's shared metrics
+    # counters are deliberately NOT written (read-only snapshot() stays).
     safe_message = security.redact_outbound(message)
     from . import safety as safety_mod
 
@@ -199,7 +294,6 @@ def _run_inner(rec, peer_ref: str, peer: dict, message: str) -> None:
 
     security.audit("outbound", label, rpc_id, AUDIT_MARKER + safe_message)
     protocol.persist_message(ctx, "user", safe_message, rpc_id, input_id=f"{INPUT_ID_PREFIX}{rec.exchange_id}")
-    protocol.metrics.outbound_total += 1
 
     streaming = bool(isinstance(rec._card, dict) and (rec._card.get("capabilities") or {}).get("streaming"))
     if streaming:
@@ -213,18 +307,28 @@ def _run_inner(rec, peer_ref: str, peer: dict, message: str) -> None:
     _complete(rec, state_value, reply, artifacts, reply_ctx, protocol)
 
 
+def enforce_temporary_url(url: str) -> None:
+    """Apply the temporary-URL policy to a card-chosen address before anything is dialed;
+    raises ``ExchangeFailed("policy_refused", ...)`` when the address is refused, so a
+    hostile card cannot point the follow-up request at an intranet or metadata target
+    (loopback targets always pass, per the shared policy)."""
+    from .safety import UrlPolicyError, guard_temporary_url
+
+    try:
+        guard_temporary_url(url)
+    except UrlPolicyError as exc:
+        raise ExchangeFailed("policy_refused", exc.detail) from exc
+
+
 def _blocking_send(rec, rpc_url, rpc_body, headers, timeout) -> tuple:
     """One blocking ``SendMessage`` — mirrors the tail of the built-in send."""
     from . import peerwire
 
     protocol, _security = _modules()
     try:
-        if rec._no_redirect:
-            resp = peerhttp.post_json(rpc_url, rpc_body, headers, timeout)
-        else:
-            resp = peerwire.http_post_json(rpc_url, rpc_body, headers, timeout)
+        resp = peerwire.http_post_json(rpc_url, rpc_body, headers, timeout)
     except PeerRedirected:
-        raise  # structured redirect result (temporary targets only)
+        raise  # structured redirect result — no second request, any peer
     except urllib.error.HTTPError as exc:
         rec.http_status = exc.code
         raise _http_failure(exc) from exc
@@ -290,8 +394,8 @@ def _stream_send(rec, rpc_url, rpc_body, timeout) -> tuple:
     request = urllib.request.Request(
         rpc_url,
         data=json.dumps(stream_body).encode("utf-8"),
-        headers={"Content-Type": "application/json", "Accept": "text/event-stream",
-                 "A2A-Version": protocol.PROTOCOL_VERSION, **rec._headers},
+        headers={**rec._headers, "Content-Type": "application/json", "Accept": "text/event-stream",
+                 "A2A-Version": protocol.PROTOCOL_VERSION},
         method="POST",
     )
     state_value = ""
@@ -301,9 +405,8 @@ def _stream_send(rec, rpc_url, rpc_body, timeout) -> tuple:
     reply_ctx = ""
     saw_any = False
     deadline = time.time() + max(1, timeout)
-    open_fn = peerhttp.open_stream if rec._no_redirect else urllib.request.urlopen
     try:
-        with open_fn(request, timeout=max(1, timeout)) as resp:
+        with peerhttp.open_no_redirect(request, timeout=max(1, timeout)) as resp:
             rec.http_status = int(getattr(resp, "status", 200) or 200)
             for raw_line in resp:
                 if rec.cancel_requested:
@@ -440,7 +543,6 @@ def _complete(rec, state_value: str, reply: str, artifacts: list[str], reply_ctx
         final_ctx = (reply_ctx or "").strip() or rec.context_id
         if normalized in (state.EXCHANGE_COMPLETED, state.EXCHANGE_INPUT_REQUIRED) and reply:
             protocol.persist_message(final_ctx, "agent", reply_text, rec.task_id)
-            protocol.metrics.inbound_total += 1
             if final_ctx != rec.context_id:
                 rec.context_id = final_ctx
     except Exception:
@@ -492,10 +594,11 @@ def cancel_exchange(exchange_id: str) -> Optional[dict]:
             protocol, _security = _modules()
             body = {"jsonrpc": "2.0", "id": protocol.new_task_id(), "method": "CancelTask",
                     "params": {"id": rec._remote_task_id, "taskId": rec._remote_task_id}}
-            if rec._no_redirect:
-                peerhttp.post_json(rec._rpc_url, body, rec._headers, CANCEL_TIMEOUT)
-            else:
-                peerwire.http_post_json(rec._rpc_url, body, rec._headers, CANCEL_TIMEOUT)
+            # rec._headers holds the token-scoped set written after token_guard ran while the
+            # exchange started (empty Authorization when rpc_url is cross-origin), and the
+            # cancel POST rides the same no-redirect path: a cross-origin rpc_url never
+            # receives the configured token from here either.
+            peerwire.http_post_json(rec._rpc_url, body, rec._headers, CANCEL_TIMEOUT)
         except Exception:
             log.debug("hermes-a2a-ui: remote tasks/cancel failed (ignored)", exc_info=True)
 

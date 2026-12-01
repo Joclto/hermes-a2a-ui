@@ -4,6 +4,16 @@ platform's private client helpers must behave identically to the built-in origin
 The test directory is exempt from the public-names rule, so the built-in functions are
 imported directly for the diff. Skips (with the reason) when the built-in plugin is not
 importable in the test environment.
+
+One intentional deviation (0.2.2, official catalog review point 1): redirect handling.
+The built-in helpers dial through the default opener, which follows 3xx responses and
+keeps the Authorization header — handing the configured token to whatever host the 3xx
+names. This plugin's ``peerwire.http_json`` (and everything built on it) routes through
+``hermes_a2a_ui.peerhttp``'s no-redirect opener instead, so a redirect surfaces as the
+structured ``PeerRedirected`` error and no second request is ever issued. The request
+shape (method, headers incl. A2A-Version, JSON body) is unchanged and remains covered by
+``test_http_post_json_wire_shape_matches``; redirect behavior itself is covered by the
+hostile-peer tests in ``test_token_scope.py`` / ``test_peers_cards.py``.
 """
 
 from __future__ import annotations

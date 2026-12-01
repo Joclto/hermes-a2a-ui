@@ -15,9 +15,12 @@ import json
 import logging
 import os
 import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any, Optional
+
+from . import exchange
+from . import peerhttp
+from .peerhttp import PeerRedirected
 
 log = logging.getLogger(__name__)
 
@@ -280,8 +283,10 @@ def local_card() -> dict:
                 "reason": "no inbound port configured"}
     url = f"http://127.0.0.1:{port}/.well-known/agent-card.json"
     try:
-        with urllib.request.urlopen(url, timeout=CARD_FETCH_TIMEOUT) as resp:
-            card = json.loads(resp.read().decode("utf-8", "replace"))
+        card = peerhttp.get_json(url, timeout=int(CARD_FETCH_TIMEOUT))
+    except PeerRedirected as exc:
+        return {"available": True, "platform_enabled": True, "reachable": False, "error": {
+            "kind": "redirected", "message": exc.message()}}
     except Exception as exc:
         kind = "http" if isinstance(exc, urllib.error.HTTPError) else "network"
         return {"available": True, "platform_enabled": True, "reachable": False, "error": {
@@ -302,19 +307,20 @@ def local_tasks() -> dict:
 
 
 def peer_tasks(peer_name: str) -> dict:
-    """``GET /tasks?peer=`` — the peer's ``ListTasks`` via its card's JSONRPC interface."""
-    from . import peerhttp, safety
-    from .peerhttp import PeerRedirected
-    from .peers import error_kind, is_temporary, resolve_peer_ref
+    """``GET /tasks?peer=`` — the peer's ``ListTasks`` via its card's JSONRPC interface.
+
+    Token scope follows the exchange rule: the configured token rides only to the
+    configured origin; a card that names its interface on another origin gets the
+    request without credentials (after the temporary-URL guard) and the result carries
+    the same ``warning`` as the exchange view."""
+    from . import peerwire, safety
+    from .peers import error_kind, resolve_peer_ref
 
     peer = resolve_peer_ref(peer_name)
-    temporary = is_temporary(peer)
     base_url = str(peer.get("url") or "")
-    from . import peerwire
-
     headers = peerwire.auth_header(peer.get("auth") or {})
     try:
-        card = fetch_card_for(peer, headers, temporary)
+        card = fetch_card_for(peer, headers)
     except PeerRedirected as exc:
         return {"available": True, "reachable": False, "redirect": exc.payload(),
                 "error": {"kind": "redirected", "message": exc.message()}}
@@ -326,34 +332,38 @@ def peer_tasks(peer_name: str) -> dict:
         return {"available": True, "reachable": True, "supported": False,
                 "reason": "peer card does not advertise a JSONRPC interface"}
     rpc_url = peerwire.rpc_url(base_url, card)
+    headers, warning = exchange.token_guard(rpc_url, base_url, headers)
+    payload_base: dict[str, Any] = {}
+    if warning is not None:
+        payload_base["warning"] = warning
+    if warning is not None or not exchange.same_origin(base_url, rpc_url):
+        # Card-chosen address off the configured origin: the temporary-URL policy
+        # applies before dialing, with or without credentials on the request.
+        try:
+            exchange.enforce_temporary_url(rpc_url)
+        except exchange.ExchangeFailed as exc:
+            return {**payload_base, "available": True, "reachable": True, "supported": True,
+                    "error": {"kind": exc.kind, "message": exc.message}}
     body = {"jsonrpc": "2.0", "id": _new_task_id(), "method": "ListTasks", "params": {"pageSize": 50}}
     try:
-        if temporary:
-            resp = peerhttp.post_json(rpc_url, body, headers, int(peer.get("timeout") or 30))
-        else:
-            resp = peerwire.http_post_json(rpc_url, body, headers, int(peer.get("timeout") or 30))
+        resp = peerwire.http_post_json(rpc_url, body, headers, int(peer.get("timeout") or 30))
     except PeerRedirected as exc:
-        return {"available": True, "reachable": True, "supported": True,
+        return {**payload_base, "available": True, "reachable": True, "supported": True,
                 "redirect": exc.payload(), "error": {"kind": "redirected", "message": exc.message()}}
     except Exception as exc:
         kind, message = error_kind(exc)
-        return {"available": True, "reachable": True, "supported": True,
+        return {**payload_base, "available": True, "reachable": True, "supported": True,
                 "error": {"kind": kind, "message": message}}
+    result = {**payload_base, "available": True, "reachable": True, "supported": True}
     if isinstance(resp, dict) and "error" in resp:
-        return {"available": True, "reachable": True, "supported": True, "ok": False,
-                "peer_error": resp["error"]}
-    return {"available": True, "reachable": True, "supported": True, "ok": True,
+        return {**result, "ok": False, "peer_error": resp["error"]}
+    return {**result, "ok": True,
             "result": safety.mask_json(resp.get("result") if isinstance(resp, dict) else resp,
                                        safety.known_secrets())}
 
 
-def fetch_card_for(peer: dict, headers: dict, temporary: bool) -> dict:
-    """Card fetch for one peer: temporary addresses keep the no-redirect twin; configured
-    peers keep the built-in behavior (redirects follow)."""
-    if temporary:
-        from . import peerhttp
-
-        return peerhttp.fetch_card(str(peer.get("url") or ""), headers, 15)
+def fetch_card_for(peer: dict, headers: dict) -> dict:
+    """Card fetch for one peer — the same no-redirect fetcher for every peer since 0.2.2."""
     from . import peerwire
 
     return peerwire.fetch_card(str(peer.get("url") or ""), headers, 15)

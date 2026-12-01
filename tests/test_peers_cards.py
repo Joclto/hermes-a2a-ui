@@ -173,23 +173,39 @@ def test_temporary_url_redirect_not_followed(console):
             assert inner.requests == []
 
 
-def test_configured_peer_redirect_still_follows(console, peer_config):
-    """§2.2: configured peers keep the built-in tools' behavior — the card GET redirect is
-    followed (default opener), and the POST redirect surfaces as a raw HTTP failure exactly
-    like the built-in tools (urllib does not auto-follow 307 on POST)."""
+def test_configured_peer_redirect_not_followed(console, peer_config):
+    """Configured peers use the same no-redirect discipline as temporary addresses since
+    0.2.2 (peer-token redirect leak, review point 1): a token-carrying POST answered 307
+    surfaces as the structured redirected failure and the redirect target is never
+    contacted. The raw console hits the same wall; no request ever reaches the second
+    handler."""
     with FakePeer(reply="redirected reply") as inner, FakePeer(post_redirect_status=307) as main:
-        main.redirect_to = inner.base_url + "/.well-known/agent-card.json"
+        main.post_redirect_to = inner.base_url + "/.well-known/agent-card.json"
         _set(peer_config, "alpha", main.base_url)
         client = console.client
 
         _view, final = call_and_wait(client, {"peer": "alpha", "message": "hi"})
-        assert final["state"] == "completed"
-        assert final["reply"] == "redirected reply"
-        assert any(r["path"].startswith("/.well-known/") for r in inner.requests), \
-            "the card GET redirect must have been followed by the default opener"
+        assert final["state"] == "failed"
+        assert final["error"]["kind"] == "redirected"
+        assert final["redirect"]["status"] == 307
+        assert final["http_status"] == 307
+        assert inner.requests == [], "no request may ever reach the redirect target"
 
         payload = client.post("/rpc", json={"peer": "alpha", "method": "GetTask",
                                             "params": {"id": "task-fake-1"}}).json()
         assert payload["ok"] is False
         assert payload["http_status"] == 307
-        assert "HTTP 307" in payload["error"]["message"]
+        assert payload["redirect"] == {"status": 307, "location_host": "127.0.0.1"}
+        assert inner.requests == []
+
+
+def test_probe_card_redirect_reported_as_redirected(console, peer_config):
+    """The peer probe surfaces a card-fetch 302 as kind "redirected", not a raw HTTP error."""
+    with FakePeer() as inner, FakePeer(post_redirect_status=302) as main:
+        main.redirect_to = inner.base_url + "/.well-known/agent-card.json"
+        _set(peer_config, "alpha", main.base_url)
+        payload = console.client.get("/peers?probe=1").json()
+        probes = {p["name"]: p for p in payload["probes"]}
+        assert probes["alpha"]["reachable"] is False
+        assert probes["alpha"]["error"]["kind"] == "redirected"
+        assert inner.requests == []

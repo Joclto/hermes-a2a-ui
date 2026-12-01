@@ -26,6 +26,10 @@ tests ever touch. Behaviors are toggled per instance:
   and streaming) — the token-leak probe: a peer echoing credentials into content
 - ``redirect_to``: answer every route with a 3xx to this Location (GET: 302; POST:
   ``post_redirect_status``, default 302) — the redirect-safety probe
+- ``post_redirect_to``: like ``redirect_to`` but for POST routes only, so a peer can
+  serve its card normally and still answer the JSON-RPC POST with a redirect
+- ``card_override``: serve this exact card dict on the well-known card paths (used to
+  point a card's JSONRPC interface at another origin — the token-scope probe)
 
 Every request is recorded in ``.requests`` (path, headers, parsed body) so tests can
 assert on what actually crossed the wire.
@@ -124,6 +128,8 @@ class _Handler(BaseHTTPRequestHandler):
                 time.sleep(peer.card_delay)
             if not self._authorized():
                 return self._send_json(401, {"error": "unauthorized"})
+            if peer.card_override is not None:
+                return self._send_json(200, peer.card_override)
             if peer.card_kind == "bad_json":
                 return self._send_json(200, b"{not json at all")
             if peer.card_kind == "malformed":
@@ -147,9 +153,11 @@ class _Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             request = {}
         peer.requests.append({"path": self.path, "headers": dict(self.headers.items()), "body": request})
-        if peer.redirect_to:
+        if peer.post_redirect_to:
             # Redirect only after draining the request body: answering before the
             # client's bytes are read can RST the connection mid-response.
+            return self._send_redirect(peer.post_redirect_status, peer.post_redirect_to)
+        if peer.redirect_to:
             return self._send_redirect(peer.post_redirect_status, peer.redirect_to)
         if peer.rpc_status is not None:
             return self._send_json(peer.rpc_status, {"error": "raw status"})
@@ -188,7 +196,8 @@ class FakePeer:
                  card_kind: str = "ok", stream_shape: str = "default", artifact_reply: str | None = None,
                  final_status_message: bool = False, artifact_only: bool = False,
                  repeat_artifact: bool = False, cancel_ok: bool = True, echo_auth: bool = False,
-                 redirect_to: str = "", post_redirect_status: int = 302):
+                 redirect_to: str = "", post_redirect_status: int = 302,
+                 post_redirect_to: str = "", card_override: dict | None = None):
         self.token = token
         self.streaming = streaming
         self.reply = reply
@@ -208,6 +217,8 @@ class FakePeer:
         self.echo_auth = echo_auth
         self.redirect_to = redirect_to
         self.post_redirect_status = post_redirect_status
+        self.post_redirect_to = post_redirect_to
+        self.card_override = card_override
         self.base_url = ""
         self.requests: list[dict] = []
         self._server: ThreadingHTTPServer | None = None
