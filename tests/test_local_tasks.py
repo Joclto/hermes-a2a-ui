@@ -37,7 +37,7 @@ def test_status_without_runtime_record(console, peer_config, inbound_tokens):
     response = console.client.get("/status")
     payload = response.json()
     assert payload["platform_plugin_available"] is True
-    assert payload["plugin_version"] == "0.2.2"
+    assert payload["plugin_version"] == "0.2.3"
     assert payload["adapter_connected"] is None
     assert payload["adapter_state_source"] == "missing"
     assert payload["token_configured"] is True          # booleans only, never values

@@ -2,6 +2,6 @@
   "name": "hermes-a2a-ui",
   "label": "Hermes A2A UI",
   "description": "Console for the built-in A2A platform: peers, calls, peer tasks, conversations, audit.",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "api": "plugin_api.py"
 }
