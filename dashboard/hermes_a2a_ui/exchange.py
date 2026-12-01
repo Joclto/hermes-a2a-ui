@@ -96,19 +96,21 @@ class ExchangeFailed(Exception):
 
 def origin_of(url: str) -> str:
     """``scheme://host[:port]`` for an http(s) URL (lowercased host, default port kept
-    implicit); ``""`` when the URL has no usable scheme/host."""
+    implicit); ``""`` when the URL has no usable scheme/host. A malformed port (the
+    ``.port`` accessor raising ``ValueError`` — non-numeric or outside 0-65535) also
+    returns ``""``, so :func:`same_origin` answers False for such an address."""
     try:
         parsed = urllib.parse.urlsplit(url or "")
+        scheme = (parsed.scheme or "").strip().lower()
+        host = (parsed.hostname or "").strip().lower()
+        if scheme not in _DEFAULT_PORTS or not host:
+            return ""
+        port = parsed.port
+        if port is None or _DEFAULT_PORTS[scheme] == port:
+            return f"{scheme}://{host}"
+        return f"{scheme}://{host}:{port}"
     except ValueError:
         return ""
-    scheme = (parsed.scheme or "").strip().lower()
-    host = (parsed.hostname or "").strip().lower()
-    if scheme not in _DEFAULT_PORTS or not host:
-        return ""
-    port = parsed.port
-    if port is None or _DEFAULT_PORTS[scheme] == port:
-        return f"{scheme}://{host}"
-    return f"{scheme}://{host}:{port}"
 
 
 def same_origin(configured_url: str, rpc_url: str) -> bool:

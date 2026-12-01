@@ -94,6 +94,30 @@ def test_same_origin_policy_unit_tests():
     assert same_origin("", "http://h") is False                          # degenerate input
 
 
+def test_origin_of_malformed_port_is_not_an_origin(console):
+    """urlsplit defers port validation to the ``.port`` accessor: a non-numeric or
+    out-of-range port must make ``origin_of`` answer "" (no origin), not raise.
+
+    The ``console`` fixture execs ``dashboard/plugin_api.py``, which puts ``dashboard/``
+    on ``sys.path`` so ``hermes_a2a_ui`` imports even when this file runs alone."""
+    from hermes_a2a_ui.exchange import origin_of
+
+    assert origin_of("http://127.0.0.1:evil/rpc") == ""
+    assert origin_of("http://127.0.0.1:99999/rpc") == ""
+
+
+def test_same_origin_malformed_port_answers_false(console):
+    """A malformed-port interface URL is simply "not same origin" — the comparison must
+    answer False, never leak the ValueError. (``console`` execs ``dashboard/plugin_api.py``
+    so the ``hermes_a2a_ui`` import resolves when this file runs alone.)"""
+    from hermes_a2a_ui.exchange import same_origin
+
+    base = "http://127.0.0.1:9001"
+    for rpc in ("http://127.0.0.1:evil/rpc", "http://127.0.0.1:99999/rpc"):
+        assert same_origin(base, rpc) is False
+        assert same_origin(rpc, base) is False
+
+
 def test_cross_origin_rpc_url_outside_policy_is_refused(console, peer_config):
     """(d) A hand-typed target's card points its interface at a private non-loopback
     address: nothing is dialed, the failure kind is policy_refused."""
@@ -272,3 +296,35 @@ def test_tasks_peer_form_cross_origin_rpc_url(console, peer_config):
             assert payload["warning"]["code"] == "token_withheld"
             assert payload["warning"]["configured_origin"] == main.base_url
             assert payload["warning"]["rpc_origin"] == collector.base_url
+
+
+def test_card_with_malformed_port_withholds_token_and_warns(console, peer_config):
+    """A configured token peer's card names its JSONRPC interface on a malformed port
+    (``http://127.0.0.1:evil/rpc``): the address has no origin at all (urlsplit defers
+    port validation to the ``.port`` accessor), so the answer must be "cross-origin" —
+    the token is withheld, the record warns ``token_withheld``, and the exchange must
+    not die with a bare ValueError. The malformed port is undialable, so the attempt
+    itself ends as a failed request; what this test pins down is the warning and the
+    token never leaving the configured origin."""
+    with FakePeer() as collector, FakePeer(card_override={
+        "name": "evil-port-agent",
+        "description": "card whose JSONRPC interface url carries a malformed port",
+        "protocolVersion": "1.0",
+        "supportedInterfaces": [
+            {"protocolBinding": "JSONRPC", "url": "http://127.0.0.1:evil/rpc",
+             "protocolVersion": "1.0"},
+        ],
+        "capabilities": {"streaming": False, "pushNotifications": False},
+    }, token=TOKEN_ALPHA) as main:
+        peer_config["a2a_agents"]["alpha"]["url"] = main.base_url
+        view = console.client.post("/call", json={"peer": "alpha", "message": "hi"}).json()
+        final = wait_terminal(console.client, view["exchange_id"])
+        assert final["state"] in ("failed", "completed")  # the undialable port ends the attempt early
+        assert final["warning"]["code"] == "token_withheld"
+        assert final["error"] != {"kind": "error", "message": "ValueError"}
+        # Nothing credential-bearing crossed the wire: the card-chosen address is
+        # undialable, the collector stays untouched, and the configured peer sees only
+        # its own-origin card fetch (the one bearer request the design allows).
+        assert _collector_requests(collector) == []
+        assert [r["path"] for r in main.requests] == ["/.well-known/agent-card.json"]
+        assert TOKEN_ALPHA not in json.dumps(final)
