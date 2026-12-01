@@ -51,7 +51,7 @@ import {
 import { useEffect, useMemo, useState } from 'react'
 import { Fragment, jsx, jsxs } from 'react/jsx-runtime'
 
-const VERSION = '0.2.1'
+const VERSION = '0.2.2'
 const PLUGIN_ID = 'hermes-a2a-ui'
 const PLUGIN_NAME = 'A2A Console'
 const PLUGIN_ROUTE = '/a2a'

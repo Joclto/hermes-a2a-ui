@@ -107,6 +107,13 @@ metrics) with a guidance banner when the backend is not mounted, then six tabs:
    with its request/response JSON and a clear button. Conversation calls are not logged here.
 6. **Audit** — the audit log tail with direction/peer filters and refresh.
 
+**Token-scope notice.** When a peer's card names its JSON-RPC interface on a different
+origin than the address configured for that peer, the call is sent without the peer's
+token and the panel shows a notice (`token_withheld`) explaining why, the likely 401,
+and two ways to proceed: configure that address as its own peer, or call it from the
+Debug tab's raw JSON-RPC console with the address typed by hand (typed addresses never
+carry credentials).
+
 ## Security notes
 
 - **Token boundary.** Peer tokens live inside the backend only. Status and peer
@@ -121,10 +128,15 @@ metrics) with a guidance banner when the backend is not mounted, then six tabs:
 - **Ad-hoc URL policy.** URLs you type (`/discover`, `/rpc`, `/call` with a URL) must be
   http(s); loopback targets are always allowed; anything else must pass Hermes' shared
   SSRF guard (`tools.url_safety.is_safe_url`, honoring `security.allow_private_urls`).
-  Requests to such temporary addresses **never follow redirects**: a 3xx answer comes
-  back as a structured result (status + Location host) and no second request is issued,
-  so a pass-the-check URL cannot bounce traffic into an intranet address. Configured
-  peers (by name) keep the built-in tools' behavior.
+  **No request this backend sends follows redirects — for any peer, configured or
+  hand-typed**: a 3xx answer comes back as a structured result (status + Location host)
+  and no second request is issued, so a pass-the-check URL cannot bounce traffic into an
+  intranet address (a deliberate deviation from the built-in tools, whose default opener
+  forwards the `Authorization` header to the redirect target). Credentials are scoped to
+  the configured origin: a peer's token is only sent when the card's JSON-RPC interface
+  is same-origin with the configured address; when the card points elsewhere, the call
+  goes out without the token, the panel shows a notice explaining why, and the peer will
+  probably answer 401.
 - **Desktop page.** The page talks only to the plugin's own backend namespace via the
   SDK (`ctx.rest`) — it never addresses a peer directly, never spells the mount path,
   and renders all peer-supplied text verbatim as text (no HTML splicing, no automatic
@@ -210,10 +222,11 @@ $env:PYTHONDONTWRITEBYTECODE = "1"
 What you should know before installing (catalog rule 13):
 
 - **Network calls.** The backend dials A2A peers over HTTP(S): the peers configured in
-  your `a2a_agents` (with their configured credentials), URLs you explicitly enter in
-  the console (`/discover`, `/rpc`, `/call` URL form — never with credentials, and such
-  temporary addresses never follow redirects and never receive credentials), and your
-  own loopback listener for `GET /card`. It never calls any other third-party service
+  your `a2a_agents` (with their configured credentials, sent only to addresses
+  same-origin with the peer's configured address), URLs you explicitly enter in the
+  console (`/discover`, `/rpc`, `/call` URL form — never with credentials), and your
+  own loopback listener for `GET /card`. No request this backend sends follows
+  redirects, for any peer. It never calls any other third-party service
   and never sends telemetry.
 - **Reads outside its own folder.** It reads your Hermes `a2a_agents` configuration —
   including the peers' tokens, which are used only to talk to the peer they belong to:
@@ -221,7 +234,9 @@ What you should know before installing (catalog rule 13):
   configuration (booleans/counts only leave the backend), the `a2a_conversations/` logs
   and the `a2a_audit.jsonl` audit file under your Hermes home, and the gateway's
   `gateway_state.json` runtime status record (connection truth for `GET /status`). It
-  writes what the built-in functions write (conversation entries, audit rows, metrics),
+  writes what the built-in functions write (conversation entries, audit rows — panel
+  calls deliberately do not touch the platform's inbound/outbound metrics counters; the
+  panel only reads them),
   the panel markers documented in `docs/architecture.md`, and its own small state: the
   custom conversation names file (`a2a_ui_conversation_names.json`) and in-memory
   exchange/traffic records.

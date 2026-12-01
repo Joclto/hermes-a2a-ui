@@ -52,7 +52,7 @@ hermes-a2a-ui/
       state.py              exchange registry, traffic ring, event hub (all bounded, thread-safe)
       safety.py             temporary-URL guard (SSRF), loopback classification (stdlib), known-secret collection + masking
       peerwire.py           local copies of the built-in platform's private peer-wire helpers (public names only elsewhere)
-      peerhttp.py           no-redirect opener for temporary addresses; structured 3xx results
+      peerhttp.py           no-redirect opener for every request that may carry a token (all peers); structured 3xx results
       peers.py              peer listing/probing, card fetching, summaries, v1.0 findings
       exchange.py           /call engine: blocking send + SSE streaming, cancel
       localstate.py         /status (runtime-status connection truth), local card, conversations, audit tail
@@ -80,7 +80,7 @@ inside functions (`hermes_a2a_ui/__init__.py:a2a_module`) — **public names onl
 | Audit | `security.audit` |
 | Security context (token booleans, bind host) | `security.A2ASecurityContext.capture()` |
 | Conversation persistence | `protocol.persist_message`, `protocol.load_conversation`, `protocol.list_conversations` |
-| Metrics | `protocol.metrics` (shared singleton, both directions) |
+| Metrics | `protocol.metrics` (read-only: `snapshot()` only; the panel never writes the counters) |
 | Task ids / context ids / wire shapes | `protocol.new_task_id`, `protocol.new_context_id`, `protocol.text_message`, `protocol.PROTOCOL_VERSION` |
 | SSRF policy | `tools.url_safety.is_safe_url` (via `safety.guard_temporary_url`) |
 
@@ -93,9 +93,9 @@ own copies, semantics mirrored step for step from the built-in source:
 | Config read (`a2a_agents`, read-only) | `load_config` over the public `hermes_cli.config.load_config_readonly` |
 | Peer/config resolution | `configured_peers`, `peer_from_entry`, `resolve_peer` (name or ad-hoc URL) |
 | Auth headers | `auth_header` |
-| Card fetch (v1.0 path + v0.2 alias) | `fetch_card` (configured peers follow redirects like the built-in default); `peerhttp.fetch_card`, the no-redirect twin, for temporary addresses |
+| Card fetch (v1.0 path + v0.2 alias) | `fetch_card` (no redirects, for every peer — the built-in default follows them; see the redirect rules below) |
 | JSONRPC interface selection / RPC URL | `select_jsonrpc_interface`, `rpc_url` |
-| Outbound HTTP | `http_json` / `http_get_json` / `http_post_json` (blocking path, configured peers); `peerhttp.post_json` for temporary addresses (redirects refused); SSE stream implemented here over stdlib urllib with the same timeout conventions |
+| Outbound HTTP | `http_json` / `http_get_json` / `http_post_json` (blocking path, every peer — redirects refused, see below); SSE stream implemented here over stdlib urllib with the same timeout conventions |
 
 `tests/test_peerwire_parity.py` diffs every local copy against the built-in original
 when that import is possible (the test tree is exempt from the public-names rule) and
@@ -122,9 +122,9 @@ A missing built-in plugin gets **200** with `available: false` — never a 500.
 | `POST /discover` | body `{url}`: card + summary + findings for any policy-allowed URL. Sends **no credentials**, writes no config, and never follows redirects: a 3xx comes back structured (`reachable: false`, `redirect: {status, location_host}`, `error.kind: "redirected"`). URL policy: http(s) only; loopback always allowed; otherwise the shared SSRF check (`tools.url_safety.is_safe_url`, honors `security.allow_private_urls`) must pass or the endpoint returns 400 |
 | `GET /card` | Our own inbound card, fetched over `http://127.0.0.1:<port>/.well-known/agent-card.json` (`<port>` resolves through the same chain as `GET /status`, so an enabled platform without a connected adapter still answers); reports honestly (`available: false`, `platform_enabled: false`) when the platform is off |
 | `POST /call` | body `{peer, message, context_id?}`. `peer` is a configured name or an http(s) URL (URL form is SSRF-guarded, no credentials). Returns immediately `{exchange_id, context_id, task_id}`; the call proceeds on a worker thread |
-| `GET /exchanges/{id}` | Progress: `state` (`queued`/`working`/`completed`/`failed`/`input-required`/`canceled`), `reply`, `artifacts`, `error`, `redirect` (set when a temporary target answered 3xx: `status` + `location_host`), `progress` (streaming events, one entry per peer event — duplicates included), `duration_ms`, `remote_task_id`. `artifacts` semantics: artifact texts that differ from `reply`, listed once each in first-arrival order. Real streaming peers deliver the final answer as an `artifactUpdate` that the engine also promotes to `reply`, so an artifact identical to `reply` is **not** repeated and the typical completed view is `artifacts: []`; when `reply` is empty (failure, cancel) the distinct artifacts are served as-is. Both the streaming and the blocking path share this view contract (`ExchangeRecord._served_artifacts`), and the conversation file still records only the single `reply` |
+| `GET /exchanges/{id}` | Progress: `state` (`queued`/`working`/`completed`/`failed`/`input-required`/`canceled`), `reply`, `artifacts`, `error`, `redirect` (set when any peer answered 3xx: `status` + `location_host`), `warning` (set when the configured token was withheld because the card named its JSON-RPC interface on another origin: `code: "token_withheld"`, `configured_origin`, `rpc_origin`, `rpc_url`, `message`), `progress` (streaming events, one entry per peer event — duplicates included), `duration_ms`, `remote_task_id`. `artifacts` semantics: artifact texts that differ from `reply`, listed once each in first-arrival order. Real streaming peers deliver the final answer as an `artifactUpdate` that the engine also promotes to `reply`, so an artifact identical to `reply` is **not** repeated and the typical completed view is `artifacts: []`; when `reply` is empty (failure, cancel) the distinct artifacts are served as-is. Both the streaming and the blocking path share this view contract (`ExchangeRecord._served_artifacts`), and the conversation file still records only the single `reply` |
 | `POST /exchanges/{id}/cancel` | Cancels: attempts the peer's `CancelTask` **only when** the exchange knows a JSONRPC interface from the peer's card *and* the remote task id (the console's reading of "the card declares support" — v1.0 cards carry no cancel capability flag). Regardless of the peer's answer the local terminal state becomes `canceled`; a late reply cannot overwrite it |
-| `POST /rpc` | body `{peer\|url, method, params, timeout?}`: raw JSON-RPC console. Configured peers get their auth header injected; `url` targets get none and never follow redirects (3xx → structured `ok: false` + `redirect: {status, location_host}`, also recorded in the traffic ring). Only whitelisted A2A JSON-RPC methods are allowed (SendMessage/message/send, GetTask, ListTasks, CancelTask, push-config CRUD); streaming methods are refused with a pointer to `/call`. Request+response land in the traffic ring (masked). Peer HTTP statuses are returned as structured `ok: false` + `http_status` payloads — never as 401/429 responses (the dashboard auth layer owns those codes on this mount) |
+| `POST /rpc` | body `{peer\|url, method, params, timeout?}`: raw JSON-RPC console. No target follows redirects (configured peers and `url` targets alike; 3xx → structured `ok: false` + `redirect: {status, location_host}`, also recorded in the traffic ring). Only configured peers carry credentials, and only when the target is same-origin with the configured address. Only whitelisted A2A JSON-RPC methods are allowed (SendMessage/message/send, GetTask, ListTasks, CancelTask, push-config CRUD); streaming methods are refused with a pointer to `/call`. Request+response land in the traffic ring (masked). Peer HTTP statuses are returned as structured `ok: false` + `http_status` payloads — never as 401/429 responses (the dashboard auth layer owns those codes on this mount) |
 | `GET /traffic?limit=` | Panel-initiated traffic ring (default cap 200, `HERMES_A2A_UI_TRAFFIC_LIMIT`): `ts`, `target`, `method`, `http_status`, `latency_ms`, `request`, `response`, `findings` |
 | `DELETE /traffic` | Clears the ring |
 | `GET /conversations` | Persisted conversations: `context_id`, `message_count`, `first_ts`/`last_ts`, `direction` (from the audit record matching the first message's task id; null when unknown), `peer` (same inference; null when unknown), `origin` (`"panel"` when the first user entry carries the console marker, else null), `active_exchange_id` (the newest non-terminal console exchange on this conversation's context, `""` when none — the field a remounting panel reads to re-adopt an in-flight call; it is an id only, never message content), `title` (the row's display title: the operator's custom name when one is stored, else the automatic title — the earliest message's text with whitespace runs collapsed, cut to 60 code points with a trailing `…`; null when nothing title-worthy remains), `title_source` (`"custom"`, `"first_message"` or null); top-level `names` is `{"available": true}`, or `{"available": false, "reason": ...}` when the names file cannot be read or does not match its format — the list itself still answers |
@@ -163,9 +163,11 @@ plugin's own `peerwire.py` copies — see the parity tests — and the shared st
 the built-in public names): fetch card (best-effort, to pick the RPC URL) → pick JSONRPC
 interface (card `supportedInterfaces` → card `url` → base) →
 `security.redact_outbound(message)` → `security.audit("outbound", peer, rpc_id, summary)`
-→ `protocol.persist_message(ctx, "user", ...)` → `protocol.metrics.outbound_total += 1`
-→ send. On the reply: persist the agent message into the peer's returned `contextId`,
-count `inbound_total`. Streaming peers (card `capabilities.streaming`) use
+→ `protocol.persist_message(ctx, "user", ...)` → send. On the reply: persist the agent
+message into the peer's returned `contextId`. The platform's shared metrics counters are
+deliberately **not** written — panel calls never inflate `inbound_total`/`outbound_total`;
+the panel reads the counters through `snapshot()` only (see "Metrics" in the reuse table).
+Streaming peers (card `capabilities.streaming`) use
 `SendStreamingMessage` over SSE (v1.0 PascalCase, same convention as the built-in
 `SendMessage`); every `statusUpdate`/`artifactUpdate` becomes a progress event on the
 hub; stream closure decides the terminal state. Non-streaming peers get a blocking
@@ -238,19 +240,39 @@ else must pass the shared Hermes SSRF guard
 `security.allow_private_urls` while never lifting the cloud-metadata block). Failures
 return 400 with the reason.
 
-Because the check only covers the *original* address, requests to temporary addresses
-never follow redirects: every card fetch, JSON-RPC POST, and SSE stream to a
-temporary address runs through `hermes_a2a_ui.peerhttp`'s module-local opener (a
-subclass of `urllib.request.HTTPRedirectHandler` whose `redirect_request` returns
-`None`; `build_opener` only, **never** `install_opener` — the gateway process shares
-the global default opener with Hermes itself). A 3xx answer is surfaced as a
-structured result — `redirect: {status, location_host}` plus a token-free
-`error.kind: "redirected"` message — and no second request is issued to the new
-address (`/discover`, `/rpc`, `/peers/{url}/card`, `/tasks?peer=<url>`, and the whole
-`/call` exchange lifecycle incl. the remote `CancelTask`; the exchange fails with
-`error.kind: "redirected"` and carries the same `redirect` payload in its view).
-Configured peers (by name) keep the built-in tools' behavior — redirects are followed,
-the same as the built-in tools.
+Since 0.2.2 the redirect and credential rules are the same for every peer — configured
+or temporary alike:
+
+1. **Redirects are never followed, for any peer.** Every request that may carry a token
+   (card fetch, JSON-RPC POST, SSE stream, remote cancel) runs through
+   `hermes_a2a_ui.peerhttp`'s module-local opener (a subclass of
+   `urllib.request.HTTPRedirectHandler` whose `redirect_request` returns `None`;
+   `build_opener` only, **never** `install_opener` — the gateway process shares the
+   global default opener with Hermes itself). A 3xx answer ends as a structured result —
+   `redirect: {status, location_host}` plus a token-free `error.kind: "redirected"`
+   message — and no second request is issued to the new address (`/discover`, `/rpc`,
+   `/peers/{url}/card`, `/tasks?peer=<url>`, and the whole `/call` exchange lifecycle
+   incl. the remote `CancelTask`; the exchange fails with `error.kind: "redirected"` and
+   carries the same `redirect` payload in its view). This is a deliberate deviation from
+   the built-in platform tools (whose `a2a_call` still follows redirects): the built-in
+   default opener forwards the `Authorization` header to whatever host the 3xx names.
+2. **Credentials are scoped to the configured origin.** The configured token is only
+   ever sent to an `rpc_url` that is same-origin with the configured peer address —
+   same scheme, host, and port (default ports normalized, http=80/https=443; userinfo on
+   either side disqualifies).
+3. **A card-chosen address passes the temporary-URL guard.** When the card names an
+   `rpc_url` on a different origin, the request passes `safety.guard_temporary_url`
+   before anything is dialed; a refusal ends the exchange with `policy_refused` and no
+   request is sent (loopback targets always pass, per the shared policy). Hand-typed
+   addresses — which never carry credentials anyway — go through the same guard.
+4. **Withheld token is a notice, not a failure.** On a cross-origin `rpc_url` the request
+   still goes out, without the token, and the result carries a structured `warning`
+   (`code: "token_withheld"`, the two origins, the `rpc_url`, and a `message`). The
+   message explains why the token was withheld, the likely consequence (the peer will
+   probably answer 401), and two ways to proceed: configure that address as its own peer
+   in `a2a_agents` (its token is then only ever sent there), or call it from the Debug
+   tab's raw JSON-RPC console with that address typed by hand. A hand-typed address
+   never gains token-carrying ability.
 
 ## Bounded memory
 
@@ -603,7 +625,8 @@ app — the same shape as the dashboard mount. Isolation:
 ## Known limitations
 
 - The console is read-mostly by design; it writes only through the built-in functions
-  (`persist_message`, `audit`, metrics).
+  (`persist_message`, `audit`) — the shared metrics counters are read-only
+  (`snapshot()`), never written.
 - `/events` WebSocket auth in production is the dashboard's plugin-route gate on
   `/api/plugins/<name>/`; the desktop half consumes `broadcast_plugin_event` events
   first and this socket second (REST polling remains the fallback either way).
