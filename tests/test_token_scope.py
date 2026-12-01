@@ -118,6 +118,50 @@ def test_same_origin_malformed_port_answers_false(console):
         assert same_origin(rpc, base) is False
 
 
+def test_same_origin_ipv6_literal_and_port_no_string_ambiguity(console):
+    """(e) The string-spliced origin made ``http://[::1]:8080`` (host ``::1``, port 8080)
+    collide with ``http://[::1:8080]/`` (host ``::1:8080``, default port 80): both spliced
+    to the same string, so two different endpoints answered "same origin" and the guard
+    sent the token to an address outside the configuration. The comparison now runs on
+    structured ``(scheme, host, port)`` tuples with ``ipaddress``-compressed hosts, so a
+    bracketed literal and its port can no longer splice into each other. (``console``
+    execs ``dashboard/plugin_api.py`` so the import resolves when this file runs alone.)"""
+    from hermes_a2a_ui.exchange import same_origin
+
+    # different endpoints: host ::1 port 8080 vs host ::1:8080 default port 80
+    assert same_origin("http://[::1]:8080", "http://[::1:8080]/") is False
+    assert same_origin("http://[2001:db8::5]:8080", "http://[2001:db8::5:8080]/") is False
+    # the same address spelled two ways IS one origin (compressed comparison)
+    assert same_origin("http://[::1]:8080", "http://[0:0:0:0:0:0:0:1]:8080/") is True
+    # the classic rules keep holding on IPv6 literals too
+    assert same_origin("http://[::1]:8080", "http://[::1]:8081") is False   # port differs
+    assert same_origin("https://[::1]", "https://[::1]:443") is True        # default port normalized
+    assert same_origin("http://[::1]:80", "http://[::1]") is True           # default port omitted
+    assert same_origin("http://[::1]", "https://[::1]") is False            # scheme differs
+    assert same_origin("http://[::1]", "http://[::2]") is False             # host differs
+    assert same_origin("http://user@[::1]:8080", "http://[::1]:8080") is False  # userinfo disqualifies
+    # malformed ports stay "no origin" (never a wildcard), now on both sides
+    assert same_origin("http://[::1]:evil", "http://[::1]:8080") is False
+    assert same_origin("http://[::1]:8080", "http://[::1]:evil") is False
+
+
+def test_token_guard_withholds_token_on_ipv6_port_ambiguity(console):
+    """The guard decision rides :func:`same_origin`: on the colliding pair the configured
+    token used to be sent verbatim to a different endpoint; it must now be withheld with
+    the structured warning. (``console`` execs ``dashboard/plugin_api.py`` so the import
+    resolves when this file runs alone.)"""
+    from hermes_a2a_ui.exchange import token_guard
+
+    headers = {"Authorization": f"Bearer {TOKEN_ALPHA}", "Content-Type": "application/json"}
+    sent, warning = token_guard("http://[::1:8080]/", "http://[::1]:8080", headers)
+    assert "Authorization" not in {key.lower() for key in sent}
+    assert sent["Content-Type"] == "application/json"  # only the credential is dropped
+    assert warning is not None
+    assert warning["code"] == "token_withheld"
+    assert warning["configured_origin"] and warning["rpc_origin"]  # both origins named for the panel
+    assert TOKEN_ALPHA not in json.dumps(warning)
+
+
 def test_cross_origin_rpc_url_outside_policy_is_refused(console, peer_config):
     """(d) A hand-typed target's card points its interface at a private non-loopback
     address: nothing is dialed, the failure kind is policy_refused."""

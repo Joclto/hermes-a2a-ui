@@ -32,6 +32,7 @@ All network I/O here runs on a worker thread (never the event loop) with a timeo
 from __future__ import annotations
 
 import contextlib
+import ipaddress
 import json
 import logging
 import socket
@@ -98,7 +99,9 @@ def origin_of(url: str) -> str:
     """``scheme://host[:port]`` for an http(s) URL (lowercased host, default port kept
     implicit); ``""`` when the URL has no usable scheme/host. A malformed port (the
     ``.port`` accessor raising ``ValueError`` — non-numeric or outside 0-65535) also
-    returns ``""``, so :func:`same_origin` answers False for such an address."""
+    returns ``""``, so :func:`same_origin` answers False for such an address. Display
+    only (guard messages name both origins): the same-origin comparison runs on the
+    structured tuples from :func:`_origin_parts`, never on this string."""
     try:
         parsed = urllib.parse.urlsplit(url or "")
         scheme = (parsed.scheme or "").strip().lower()
@@ -113,11 +116,41 @@ def origin_of(url: str) -> str:
         return ""
 
 
+def _origin_parts(url: str) -> Optional[tuple[str, str, int]]:
+    """Structured ``(scheme, host, port)`` origin behind :func:`same_origin`: the host is
+    ``ipaddress``-compressed when it is an IPv4/IPv6 literal (so ``[::1]`` and
+    ``[0:0:0:0:0:0:0:1]`` compare equal and a bracketed literal can never splice into a
+    following port), the port is normalized to the scheme default when omitted
+    (http=80, https=443). ``None`` when the URL has no usable scheme/host or carries a
+    malformed port (the ``.port`` accessor raising ``ValueError``) — "no origin", so
+    :func:`same_origin` answers False. :func:`origin_of` keeps the display string; this
+    carries the comparison."""
+    try:
+        parsed = urllib.parse.urlsplit(url or "")
+        scheme = (parsed.scheme or "").strip().lower()
+        host = (parsed.hostname or "").strip().lower()
+        if scheme not in _DEFAULT_PORTS or not host:
+            return None
+        port = parsed.port
+        if port is None:
+            port = _DEFAULT_PORTS[scheme]
+        try:
+            host = ipaddress.ip_address(host).compressed
+        except ValueError:
+            pass  # a name — lowercase, verbatim
+        return (scheme, host, port)
+    except ValueError:
+        return None
+
+
 def same_origin(configured_url: str, rpc_url: str) -> bool:
     """True when *rpc_url* may carry the credentials configured for *configured_url*:
-    same scheme, same host (``urlsplit().hostname``, lowercased) and same port with
-    default ports normalized (http=80, https=443); any userinfo on either side
-    disqualifies. Path/query/fragment are not part of the origin."""
+    same scheme, same host and same port as structured ``(scheme, host, port)`` tuples —
+    IPv4/IPv6 literals compressed via :mod:`ipaddress` first (``[::1]`` vs
+    ``[0:0:0:0:0:0:0:1]`` is one origin; ``[::1]:8080`` vs ``[::1:8080]`` never is) —
+    with default ports normalized (http=80, https=443); any userinfo on either side
+    disqualifies. Path/query/fragment are not part of the origin. A malformed port
+    means "no origin" on either side: False."""
     try:
         configured = urllib.parse.urlsplit(configured_url or "")
         rpc = urllib.parse.urlsplit(rpc_url or "")
@@ -125,9 +158,9 @@ def same_origin(configured_url: str, rpc_url: str) -> bool:
         return False
     if configured.username or configured.password or rpc.username or rpc.password:
         return False
-    configured_origin = origin_of(configured_url)
-    rpc_origin = origin_of(rpc_url)
-    return bool(configured_origin) and configured_origin == rpc_origin
+    configured_parts = _origin_parts(configured_url)
+    rpc_parts = _origin_parts(rpc_url)
+    return configured_parts is not None and configured_parts == rpc_parts
 
 
 def token_guard(rpc_url: str, configured_url: str, headers: dict) -> tuple[dict, Optional[dict]]:
